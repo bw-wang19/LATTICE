@@ -195,7 +195,9 @@ Executor  Codex · codex · 可用
 | `LABFLOW_PLANNER_EFFORT`、`LABFLOW_EXECUTOR_EFFORT` | 指定终端推理强度，例如 `export LABFLOW_PLANNER_EFFORT=high`。网页的模型与强度在各自卡片上设置。 |
 | `LABFLOW_CLAUDE_GEMINI` | 设置后优先使用指定的外部启动器。留空且有密钥文件时使用内置版。缺少密钥文件时可能找到 PATH 中的旧 `claude-gemini`。 |
 | `LABFLOW_CLAUDE`、`LABFLOW_CODEX` | 仅在需要指定客户端可执行文件路径时设置。 |
-| `HTTPS_PROXY` | 需要代理时填实际代理地址。未设置 HTTPS 或 ALL 代理变量时，内置 Gemini 也可从 `~/.config/claude-gemini/proxy-port` 读取本机 HTTP 代理端口。 |
+| `HTTPS_PROXY` | 需要代理时填实际代理地址。未设置 `HTTPS_PROXY` 或 `ALL_PROXY`（含小写）时，内置 Gemini 和 Codex 均可从 `~/.config/claude-gemini/proxy-port` 读取本机 HTTP 代理端口。 |
+
+**Gemini 能回答，Codex 派工却超时？** 在启动网页服务的机器上运行 `labflow doctor` 查看代理来源。如果已给 Gemini 配置 `proxy-port`，从 0.5.1 起 Codex 也会自动使用该端口。端口文件只填本机 HTTP 代理的数字端口，无需重复配置或重新登录。详见[网络连接](labflow/README.md#网络连接)。
 
 **配置生效范围**　`export` 只影响当前终端及其后续启动的进程。长期使用时可把上面两行 `export` 放进 `~/.bashrc`。修改后在同一终端重启服务。
 

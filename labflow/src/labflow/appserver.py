@@ -10,6 +10,7 @@ from itertools import count
 from pathlib import Path
 
 from .codex import _stop, _uuid, worker_env
+from .codex_errors import codex_hint
 from .worker_stream import WorkerStream
 
 _DECLINE = {
@@ -88,7 +89,7 @@ async def _receive(process) -> dict:
     while True:
         line = await process.stdout.readline()
         if not line:
-            raise RuntimeError("Codex app-server 提前退出，请检查版本、登录和配置。")
+            raise RuntimeError("Codex app-server 提前退出，请检查 CLI 版本和运行配置。")
         msg = json.loads(line)
         if not isinstance(msg, dict):
             raise TypeError
@@ -109,7 +110,9 @@ async def _call(process, number: int, method: str, **params) -> dict:
             raise RuntimeError("Codex 在本轮开始前发出了提问，已停止任务。")
         if "method" not in msg and msg.get("id") == number:
             if "error" in msg:
-                raise RuntimeError(f"Codex {method} 失败，请检查 CLI 版本、登录和配置。")
+                raise RuntimeError(
+                    codex_hint(msg["error"]) or f"Codex {method} 失败，请检查 CLI 版本和运行配置。"
+                )
             return msg["result"]
 
 
@@ -117,6 +120,7 @@ async def _turn(
     process, thread_id, turn_id, on_question, stream: WorkerStream | None = None
 ) -> tuple[str, dict]:
     report, usage = "", {}
+    retry_hint = ""
     private = set()
     pending = deque()
     seen = set()
@@ -184,7 +188,11 @@ async def _turn(
                     raise RuntimeError(_EXPIRED)
             elif method == "turn/completed" and params["turn"]["id"] == turn_id:
                 if params["turn"]["status"] != "completed":
-                    raise RuntimeError("Codex 执行失败或中断，请检查登录、配额和模型。")
+                    raise RuntimeError(
+                        codex_hint(params["turn"].get("error"))
+                        or retry_hint
+                        or "Codex 执行失败或中断，未返回具体原因。"
+                    )
                 if pending or steers:
                     raise RuntimeError(_EXPIRED)
                 return report, usage
@@ -211,8 +219,10 @@ async def _turn(
             elif method == "thread/tokenUsage/updated":
                 total = params["tokenUsage"]["total"]
                 usage = {name: total[k] for k, name in _USAGE.items() if type(total.get(k)) is int}
-            elif method == "error" and not params.get("willRetry"):
-                raise RuntimeError("Codex 执行失败，请检查登录、配额和模型。")
+            elif method == "error":
+                retry_hint = codex_hint(params.get("error")) or retry_hint
+                if not params.get("willRetry"):
+                    raise RuntimeError(retry_hint or "Codex 执行失败，未返回具体原因。")
     finally:
         tasks = [t for t in (incoming, answering) if t is not None]
         for task in tasks:

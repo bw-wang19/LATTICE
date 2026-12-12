@@ -47,6 +47,14 @@ event("item/agentMessage/delta", itemId="a", delta="stray", threadId="other")
 event("item/agentMessage/delta", itemId="a", delta="old", turnId="turn0")
 event("item/reasoning/textDelta", itemId="private", delta="hidden")
 event("item/agentMessage/delta", itemId="a", delta="先查")
+if case == "network":
+    event("error",willRetry=True,error={"message":"request timed out (private)"})
+    event("error",willRetry=False,error={"message":"private"})
+    sys.exit()
+if case == "unavailable":
+    event("turn/completed",turn={"id":"turn1","status":"failed",
+        "error":{"message":"private","codexErrorInfo":"modelNotFound"}})
+    sys.exit()
 if case == "cancel":
     sys.stdin.read()
     sys.exit()
@@ -195,3 +203,14 @@ def test_cancel_signals_active_bridge(tmp_path):
 
     asyncio.run(cancel())
     assert (tmp_path / "control/stop").exists()
+
+
+@pytest.mark.parametrize(("case", "hint"), [("network", "代理"), ("unavailable", "模型")])
+def test_planner_diagnostics(tmp_path, case, hint):
+    events = []
+    with pytest.raises(PlannerError, match=hint) as exc:
+        asyncio.run(run(tmp_path, case, events))
+    assert "private" not in str(exc.value) + str(events)
+    assert "登录" not in str(exc.value)
+    if case == "network":
+        assert any(k == "retry" and "超时" in v for k, v in events)

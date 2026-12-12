@@ -50,6 +50,8 @@ def problem() -> str:
 
 
 def _proxy_env() -> dict[str, str]:
+    from labflow.network import configure_proxy
+
     # Keep provider secrets and Claude-specific configuration out of the uv process.
     env = {
         k: v
@@ -72,23 +74,7 @@ def _proxy_env() -> dict[str, str]:
         }
     }
     env.update(LITELLM_TELEMETRY="false", LITELLM_LOCAL_MODEL_COST_MAP="True")
-    if not any(env.get(k) for k in ("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")):
-        path = _key_file().with_name("proxy-port")
-        if path.is_file():
-            try:
-                port = int(path.read_text(encoding="ascii").strip())
-                if not 1 <= port <= 65535:
-                    raise ValueError
-            except (OSError, ValueError):
-                raise ValueError("proxy-port 应为本机 HTTP 代理端口（1–65535）。") from None
-            try:
-                with socket.create_connection((_HOST, port), timeout=2):
-                    pass
-            except OSError:
-                raise ValueError(
-                    "无法连接本机代理，请检查 proxy-port 或设置 HTTPS_PROXY。"
-                ) from None
-            env["https_proxy"] = env["HTTPS_PROXY"] = f"http://{_HOST}:{port}"
+    configure_proxy(env)
     return env
 
 
@@ -116,11 +102,6 @@ def _claude_env(port: int, token: str, model: str) -> dict[str, str]:
         CLAUDE_CODE_SUBAGENT_MODEL=model,
     )
     return env
-
-
-def _bypass_loopback(env: dict[str, str]) -> None:
-    bypass = [env.get("no_proxy", ""), env.get("NO_PROXY", ""), _HOST, "localhost", "::1"]
-    env["NO_PROXY"] = env["no_proxy"] = ",".join(filter(None, bypass))
 
 
 def _proxy_config(models: dict[str, str]) -> dict:
@@ -240,6 +221,8 @@ def _private_json(path: Path, data: dict) -> None:
 
 
 def launch(arguments: list[str]) -> int:
+    from labflow.network import bypass_loopback
+
     model, effort, models = _options(arguments)
     if error := problem():
         raise ValueError(error)
@@ -250,8 +233,7 @@ def launch(arguments: list[str]) -> int:
     gateway_env = _proxy_env()
     gateway_env["LITELLM_MASTER_KEY"] = token
     claude_env = _claude_env(port, token, model)
-    for env in (gateway_env, claude_env):
-        _bypass_loopback(env)
+    bypass_loopback(claude_env)
     # Claude Code settings.env can override inherited variables, including
     # ANTHROPIC_BASE_URL. Isolate the Gemini invocation from other providers
     # and pin its route in the highest-priority per-invocation settings file.

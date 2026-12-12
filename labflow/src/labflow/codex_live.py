@@ -11,6 +11,7 @@ from .appserver import _call, _close, _input, _receive, _send
 from .catalog import CODEX, safe_model
 from .cli import planner_command
 from .codex import _uuid
+from .codex_errors import codex_hint
 from .runtimes import planner_env
 from .turn_channel import stop_bridge
 
@@ -68,7 +69,7 @@ async def _start(process, cmd, project, args, session_id):
 
 
 async def _stream(process, session, turn, progress, guidance):
-    from .web_turn import _diagnose, _tool
+    from .web_turn import _tool
 
     pending = {}
 
@@ -93,6 +94,7 @@ async def _stream(process, session, turn, progress, guidance):
 
     steering = asyncio.create_task(steer()) if guidance is not None else None
     answer = ""
+    retry_hint = ""
     current = None
     finished = set()
     try:
@@ -115,7 +117,9 @@ async def _stream(process, session, turn, progress, guidance):
             if method == "turn/completed" and params["turn"]["id"] == turn:
                 if params["turn"]["status"] != "completed":
                     raise RuntimeError(
-                        _diagnose(params["turn"].get("error")) or "Codex 规划失败或中断。"
+                        codex_hint(params["turn"].get("error"))
+                        or retry_hint
+                        or "Codex 规划失败或中断，未返回具体原因。"
                     )
                 if not answer.strip():
                     raise RuntimeError("规划端返回了空回复，请核查执行记录后重试。")
@@ -123,11 +127,10 @@ async def _stream(process, session, turn, progress, guidance):
             if params.get("turnId") != turn:
                 continue
             if method == "error":
+                retry_hint = codex_hint(params.get("error")) or retry_hint
                 if not params.get("willRetry"):
-                    raise RuntimeError(
-                        _diagnose(params.get("error")) or "Codex 规划失败，请检查登录、配额和模型。"
-                    )
-                progress("retry", "模型请求失败，正在重试")
+                    raise RuntimeError(retry_hint or "Codex 规划失败，未返回具体原因。")
+                progress("retry", (retry_hint or "模型请求失败。") + "正在重试…")
                 continue
             if method == "item/agentMessage/delta":
                 item_id = params["itemId"]
@@ -183,7 +186,7 @@ async def run_codex_live(args, project, text, session_id, progress, control) -> 
         start_new_session=os.name == "posix",
         limit=8 * 1024 * 1024,
     )
-    diagnostics = asyncio.create_task(_stderr_hint(process.stderr))
+    diagnostics = asyncio.create_task(_stderr_hint(process.stderr, codex=True))
 
     async def consume():
         session, response = await _start(process, cmd, project, args, session_id)

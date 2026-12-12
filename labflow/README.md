@@ -1,4 +1,4 @@
-# LabFlow 0.5.0
+# LabFlow 0.5.1
 
 [从零安装与账号配置](../README.md#账号与密钥) · [运行时](#选择运行时和凭证) · [网页](#两种网页入口) · [派工与复核](#派工答疑与验收) · [迁移与开发](#记录迁移与开发)
 
@@ -43,7 +43,7 @@ labflow --planner claude-gemini --executor codex --transport app-server -C examp
 
 ### Gemini 适配器
 
-按[账号与密钥](../README.md#gemini)安装 Claude Code 和 uv，用权限为 `600` 的普通文件 `~/.config/claude-gemini/gemini-api-key` 保存 AI Studio 密钥。启动器按次在本机临时端口拉起 LiteLLM，首次使用需要下载依赖。代理可用 `HTTPS_PROXY` 设置，也可在密钥旁的 `proxy-port` 文件中写本机 HTTP 代理端口。网关退出后释放端口。内置启动器只在本轮加载临时路由设置，排除 Claude Code 的 user、project 和 local 设置来源。模型与网关地址在启动时显式指定，原生历史和 LabFlow MCP 仍然可用。默认模型为 `gemini-4-hydrogen`。Google 客户端的账号登录和这个 API 入口相互独立。
+按[账号与密钥](../README.md#gemini)安装 Claude Code 和 uv，用权限为 `600` 的普通文件 `~/.config/claude-gemini/gemini-api-key` 保存 AI Studio 密钥。启动器按次在本机临时端口拉起 LiteLLM，首次使用需要下载依赖。代理配置见[网络连接](#网络连接)。网关退出后释放端口。内置启动器只在本轮加载临时路由设置，排除 Claude Code 的 user、project 和 local 设置来源。模型与网关地址在启动时显式指定，原生历史和 LabFlow MCP 仍然可用。默认模型为 `gemini-4-hydrogen`。Google 客户端的账号登录和这个 API 入口相互独立。
 
 显式指定的 `LABFLOW_CLAUDE_GEMINI` 优先。已有密钥文件时自动用内置适配器，否则也可沿用 PATH 中的 `claude-gemini`。外部启动器需要转发 Claude Code 参数和消息，实际模型和推理强度支持由它决定。
 
@@ -52,6 +52,12 @@ labflow --planner claude-gemini --executor codex --transport app-server -C examp
 - 用 `LABFLOW_CODEX`、`LABFLOW_CLAUDE`、`LABFLOW_CLAUDE_GEMINI` 指定对应可执行文件。终端还支持 `--codex` 指定 Codex 路径，`--planner` 也接受自备的 Claude Code 兼容启动器路径。
 - 终端用 `--planner-model` 和 `--executor-model` 分别指定模型，兼容旧参数 `--model` 和 `--codex-model`。留空时沿用运行时默认模型。推理强度用 `--planner-effort` 与 `--executor-effort`，或对应的 `LABFLOW_PLANNER_EFFORT` 与 `LABFLOW_EXECUTOR_EFFORT`。终端默认值可用 `LABFLOW_PLANNER`、`LABFLOW_EXECUTOR`、`LABFLOW_PLANNER_MODEL`、`LABFLOW_EXECUTOR_MODEL` 调整，Codex 执行端也兼容 `LABFLOW_CODEX_MODEL`。
 - 将凭证放在对应 CLI 的登录配置或启动进程的环境中。网页无需填写密钥。聊天、任务和项目记录可能持久保存，请勿粘贴密钥。个人研究偏好可写入 `~/.config/labflow/planner.md`（支持 `XDG_CONFIG_HOME`），内容会进入 Planner 提示词。
+
+### 网络连接
+
+内置 Gemini 网关和 Codex（Planner、Executor 的 app-server 和 exec）优先使用启动进程里的 `HTTPS_PROXY` 或 `ALL_PROXY`，也支持小写形式。都未设置时，LabFlow 尝试从 `~/.config/claude-gemini/proxy-port` 读取本机 HTTP 代理端口。只用 Codex 时无需 Gemini 密钥。没有端口文件时保留原来的网络设置。设置代理后，本机回环连接会绕过代理。
+
+在启动工作台的终端运行 `labflow doctor`，查看代理来源。它会检查端口文件配置的本机代理是否在监听，不会输出代理凭据。若提示网络超时，请先检查代理服务和当前终端的环境变量。只有明确的认证错误才需要检查 `codex login status`。每次派工都会重新读取端口文件，修改启动环境变量则要重启网页服务。
 
 ## 两种网页入口
 
@@ -168,4 +174,4 @@ uv build --wheel
 uv run --frozen python build_ui.py
 ```
 
-将 wheel 带到其他机器后，在存放它的目录运行 `uv tool install ./personal_labflow-0.5.0-py3-none-any.whl`。卸载用 `uv tool uninstall personal-labflow`，项目产物和研究记录会保留。
+将 wheel 带到其他机器后，在存放它的目录运行 `uv tool install ./personal_labflow-0.5.1-py3-none-any.whl`。卸载用 `uv tool uninstall personal-labflow`，项目产物和研究记录会保留。

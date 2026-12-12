@@ -28,6 +28,7 @@ from . import sample
 from .catalog import display_defaults, validate_effort
 from .cli import offline
 from .live import Guidance, Transcript, events, snapshot
+from .network import ProxyError
 from .runtimes import Options, default_planner, profiles
 from .web_turn import PlannerError, run_turn
 from .workflow import Journal, now, read_json, state_dir, write_json
@@ -303,7 +304,7 @@ class Workspace:
             row.update(state="stopped", error="已停止本轮。已完成的文件改动会保留。")
         except asyncio.TimeoutError:
             row.update(state="error", error="规划端等待超时，请核查运行记录。")
-        except PlannerError as exc:
+        except (PlannerError, ProxyError) as exc:
             row.update(state="error", error=str(exc))
         except OSError:
             row.update(state="error", error="无法启动规划端，请检查本机启动器和目录权限。")

@@ -22,6 +22,10 @@ assert json.loads(schema.read_text()) == {"type":"object"}
 if prompt == "error":
     print("secret from stderr. unauthorized", file=sys.stderr)
     sys.exit(3)
+if prompt == "network":
+    print("unrelated stderr unauthorized", file=sys.stderr)
+    print(json.dumps({"type":"turn.failed","error":{"message":"request timed out: private"}}))
+    sys.exit(1)
 if prompt == "omit":
     sys.exit(0)
 if prompt == "bad":
@@ -92,6 +96,7 @@ def test_resume_explicit_uuid_in_git(options):
     ("prompt", "message"),
     [
         ("error", "codex login"),
+        ("network", "网络请求超时"),
         ("omit", "JSON"),
         ("bad", "JSON"),
         ("failed", "失败"),

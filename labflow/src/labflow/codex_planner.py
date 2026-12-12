@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from uuid import UUID
 
+from .network import PROXY_VARIABLES
+
 
 def codex_command(
     executable: str,
@@ -49,6 +51,8 @@ def codex_command(
     )
     if "--executor" in args:
         executor = args[args.index("--executor") + 1]
+    if executor in {"codex", "claude-gemini"}:
+        env_vars.extend(PROXY_VARIABLES)
     if executor == "codex":
         env_vars.append("CODEX_HOME")
     elif executor == "claude-api":

@@ -12,6 +12,7 @@ from uuid import uuid4
 from .catalog import CODEX, GEMINI_MODELS, safe_model
 from .cli import planner_command
 from .codex import _read_lines, _stop, _uuid
+from .codex_errors import codex_hint
 from .runtimes import planner_env, planner_profile
 from .turn_channel import listen, stop_bridge
 
@@ -74,11 +75,12 @@ def _diagnose(value: object) -> str:
     return next((message for pattern, message in _FAILURES if re.search(pattern, text)), "")
 
 
-async def _stderr_hint(stream):
+async def _stderr_hint(stream, *, codex=False):
     # Drain even when the client is verbose. Keep only known classifications.
     hint = ""
     while chunk := await stream.read(8192):
-        hint = _diagnose(chunk.decode("utf-8", errors="replace")) or hint
+        text = chunk.decode("utf-8", errors="replace")
+        hint = (codex_hint(text) if codex else "") or _diagnose(text) or hint
     return hint
 
 
@@ -156,7 +158,7 @@ async def _run(args, project, text, session_id, progress, control):
         limit=8 * 1024 * 1024,
     )
 
-    diagnostics = asyncio.create_task(_stderr_hint(process.stderr))
+    diagnostics = asyncio.create_task(_stderr_hint(process.stderr, codex=engine == "codex"))
 
     steering = None
     in_flight = None
@@ -220,7 +222,8 @@ async def _run(args, project, text, session_id, progress, control):
                 elif kind == "turn.completed":
                     finished = True
                 elif kind in {"turn.failed", "error"}:
-                    hint = _diagnose(event.get("error", event.get("message"))) or hint
+                    error = event.get("error", event.get("message"))
+                    hint = codex_hint(error) or _diagnose(error) or hint
                     finished = False
             else:
                 if kind == "system" and event.get("subtype") == "init":

@@ -93,8 +93,41 @@ def test_bridge_receives_environment_names_only(tmp_path, monkeypatch, executor)
     assert "dummy-private-value" not in " ".join(cmd)
     server = overrides(cmd)["mcp_servers"]["labflow"]
     expected = {"LABFLOW_HOME", "LABFLOW_CLAUDE", "LABFLOW_CLAUDE_GEMINI", "CLAUDE_CONFIG_DIR"}
+    if executor in {"codex", "claude-gemini"}:
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+            expected.update({name, name.lower()})
     if executor == "codex":
         expected.add("CODEX_HOME")
     elif executor == "claude-api":
         expected.update({"ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"})
     assert set(server["env_vars"]) == expected
+
+
+def test_codex_planner_uses_existing_port_without_a_gemini_key(monkeypatch, tmp_path):
+    import os
+    import socket
+
+    from labflow.network import ProxyError
+    from labflow.runtimes import Options, planner_env
+
+    monkeypatch.setattr(
+        os, "environ", {"HOME": str(tmp_path), "no_proxy": "private.test,localhost"}
+    )
+    config = tmp_path / ".config" / "claude-gemini" / "proxy-port"
+    config.parent.mkdir(parents=True)
+    options = Options("codex", "codex", 1, 1, "app-server")
+    with socket.socket() as proxy:
+        proxy.bind(("127.0.0.1", 0))
+        proxy.listen()
+        port = proxy.getsockname()[1]
+        config.write_text(str(port))
+        env = planner_env(options, headless=True)
+        assert env["HTTPS_PROXY"] == f"http://127.0.0.1:{port}"
+        assert env["NO_PROXY"] == env["no_proxy"] == "private.test,localhost,127.0.0.1,::1"
+        assert "HTTPS_PROXY" not in os.environ
+    config.write_text("private-unrecognized-value")
+    with pytest.raises(ProxyError, match="proxy-port") as exc:
+        planner_env(options)
+    assert "private-unrecognized" not in str(exc.value)
+    monkeypatch.setenv("all_proxy", "http://proxy.example:8080")
+    assert planner_env(options)["all_proxy"] == os.environ["all_proxy"]

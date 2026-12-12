@@ -43,6 +43,9 @@ else:
 assert turn["params"]["threadId"] == thread
 assert turn["params"]["outputSchema"] == {"type":"object"}
 mode = turn["params"]["input"][0]["text"]
+if mode == "rpc-rate":
+    send(id=turn["id"], error={"code":-1, "message":"private", "data":{"httpStatusCode":429}})
+    sys.exit()
 if mode == "rpc":
     print("private credentials", file=sys.stderr)
     send(id=turn["id"], error={"code": -1, "message":"private credentials"})
@@ -52,6 +55,20 @@ send(id=turn["id"], result={"turn":{"id":"active"}})
 def finish(status="completed"):
     send(method="turn/completed", params={"threadId":thread, "turn":{"id":"active","status":status}})
 
+if mode == "stream-io":
+    send(method="error", params=dict(scope, willRetry=False, error={
+        "message":"error sending request for url (https://private.example/)",
+        "codexErrorInfo":{"responseTooManyFailedAttempts":{"httpStatusCode":None}}
+    }))
+    sys.exit()
+if mode == "stream-timeout":
+    send(method="error", params=dict(scope, willRetry=True, error={"message":"private timed out"}))
+    finish("failed")
+    sys.exit()
+if mode == "stream-auth":
+    error={"message":"private", "codexErrorInfo":{"responseStreamDisconnected":{"httpStatusCode":401}}}
+    send(method="turn/completed", params={"threadId":thread, "turn":{"id":"active","status":"failed","error":error}})
+    sys.exit()
 if mode == "approvals":
     for method, result in [
         ("item/commandExecution/requestApproval", {"decision":"decline"}),
@@ -166,6 +183,10 @@ def test_resume_and_decline_other_requests(options, monkeypatch):
     ("mode", "error"),
     [
         ("rpc", "失败"),
+        ("rpc-rate", "额度"),
+        ("stream-io", "代理"),
+        ("stream-timeout", "网络请求超时"),
+        ("stream-auth", "认证失败"),
         ("failed", "失败"),
         ("bad", "JSON"),
         ("secret", "敏感"),
@@ -187,6 +208,8 @@ def test_fail_closed(options, mode, error):
     with pytest.raises(RuntimeError, match=error) as exc:
         asyncio.run(run_appserver(**options, prompt=mode))
     assert "private" not in str(exc.value)
+    if mode != "stream-auth":
+        assert "登录" not in str(exc.value)
     assert not output.exists()
 
 

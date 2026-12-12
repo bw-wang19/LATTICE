@@ -9,6 +9,7 @@ from pathlib import Path
 
 from . import sample
 from .bridge import server_config
+from .network import ProxyError, configure_proxy
 from .prompts import PLANNER
 from .runtimes import planner_env, planner_profile, profiles
 from .workflow import Journal
@@ -153,6 +154,14 @@ def doctor(args) -> int:
     ]:
         print(f"{label}  {profile.label} · {profile.command} · {profile.problem or '可用'}")
         ok = ok and not profile.problem
+    if "codex" in (args.planner, args.executor) or any(
+        p.bundled for p in (planner_profile(args), profiles(args.codex)[args.executor])
+    ):
+        try:
+            print("HTTPS 代理 · " + configure_proxy(os.environ.copy()))
+        except ProxyError as exc:
+            print("HTTPS 代理 · " + str(exc))
+            ok = False
     return 0 if ok else 1
 
 
@@ -165,7 +174,11 @@ async def offline(project: Path, home: Path | None = None) -> dict:
         command=cfg["command"],
         args=cfg["args"],
         cwd=project,
-        env={"LABFLOW_HOME": str(home) if home else os.environ["LABFLOW_HOME"]},
+        # The local synthetic worker must not depend on a live user proxy.
+        env={
+            "LABFLOW_HOME": str(home) if home else os.environ["LABFLOW_HOME"],
+            "HOME": str(project.parent),
+        },
     )
     async with Client(transport, read_timeout_seconds=75) as client:
         response = await client.call_tool(

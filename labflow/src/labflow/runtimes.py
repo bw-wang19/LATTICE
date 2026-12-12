@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from .live import Guidance
 
 from .catalog import GEMINI_MODELS, public_catalog
+from .network import configure_proxy
 
 
 @dataclass(frozen=True)
@@ -110,6 +111,8 @@ def planner_profile(args) -> Runtime:
 def planner_env(args, *, headless=False) -> dict[str, str]:
     env = os.environ.copy()
     profile = planner_profile(args)
+    if profile.engine == "codex":
+        configure_proxy(env)
     if profile.engine == "claude":
         env.setdefault("ENABLE_TOOL_SEARCH", "false")
         env.setdefault("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "10000")

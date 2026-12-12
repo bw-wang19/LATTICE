@@ -10,17 +10,28 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID
 
+from .codex_errors import codex_hint
+from .network import configure_proxy
 from .worker_stream import WorkerStream
 
 
 def worker_env() -> dict[str, str]:
     """Use the Codex account, without forwarding planner credentials."""
-    return {
+    env = {
         k: v
         for k, v in os.environ.items()
         if not k.startswith(("ANTHROPIC_", "GEMINI_"))
-        and k not in {"CLAUDE_CODE_OAUTH_TOKEN", "GOOGLE_API_KEY", "CLAUDE_GEMINI_UPSTREAM_TOKEN"}
+        and k
+        not in {
+            "CLAUDE_CODE_OAUTH_TOKEN",
+            "GOOGLE_API_KEY",
+            "CLAUDE_GEMINI_UPSTREAM_TOKEN",
+            "LABFLOW_GEMINI_UPSTREAM_KEY",
+            "LITELLM_MASTER_KEY",
+        }
     }
+    configure_proxy(env)
+    return env
 
 
 def _uuid(value: str) -> str | None:
@@ -129,10 +140,10 @@ async def run_codex(
     usage = {}
     preview = WorkerStream(on_output) if on_output else None
     failed = False
-    hint = "请检查 Codex 配置、网络和模型权限。"
+    hint = stderr_hint = ""
 
     async def consume(stream, *, events):
-        nonlocal thread_id, usage, failed, hint
+        nonlocal thread_id, usage, failed, hint, stderr_hint
         async for line in _read_lines(stream):
             if events:
                 try:
@@ -165,14 +176,13 @@ async def run_codex(
                     failed = True
                 if kind not in ("turn.failed", "error"):
                     continue
-            # Never include arbitrary stderr or agent events in errors.
-            lower = line.lower()
-            if any(word in lower for word in (b"401", b"unauthorized", b"codex login")):
-                hint = "请运行 codex login 检查登录。"
-            elif any(word in lower for word in (b"429", b"quota", b"usage limit")):
-                hint = "请检查 Codex 配额或稍后重试。"
-            elif b"unexpected argument" in lower:
-                hint = "请检查 Codex CLI 版本和参数。"
+                hint = codex_hint(event) or hint
+            else:
+                # Prefer the actual turn failure over unrelated startup warnings.
+                if b"unexpected argument" in line.lower():
+                    stderr_hint = "请检查 Codex CLI 版本和参数。"
+                else:
+                    stderr_hint = codex_hint(line) or stderr_hint
 
     done = asyncio.gather(
         consume(process.stdout, events=True),
@@ -193,6 +203,7 @@ async def run_codex(
         raise
 
     if failed or process.returncode:
+        hint = hint or stderr_hint or "运行时未返回具体原因。"
         raise RuntimeError(f"Codex 执行失败（退出码 {process.returncode}）。{hint}")
     try:
         if output.stat().st_size > 1024 * 1024:
