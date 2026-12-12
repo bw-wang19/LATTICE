@@ -1,0 +1,19 @@
+{
+  "validation_choice": 0.8,
+  "test": {
+    "0.5": {
+      "tp": 4,
+      "fp": 3,
+      "positives": 4,
+      "negatives": 4,
+      "recall": 1.0
+    },
+    "0.8": {
+      "tp": 3,
+      "fp": 1,
+      "positives": 4,
+      "negatives": 4,
+      "recall": 0.75
+    }
+  }
+}

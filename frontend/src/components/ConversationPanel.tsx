@@ -25,8 +25,7 @@ import {
   MousePointer2,
   X,
 } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import { ResearchMarkdown } from "./ResearchMarkdown";
 import { api } from "../api";
 import type {
   ConversationGraph,
@@ -80,9 +79,7 @@ const AnswerMarkdown = memo(function AnswerMarkdown({
 }) {
   return (
     <div className="chat-markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        skipHtml
+      <ResearchMarkdown
         components={{
           a: ({ children, href }) => (
             <a href={href} target="_blank" rel="noopener noreferrer">
@@ -92,7 +89,7 @@ const AnswerMarkdown = memo(function AnswerMarkdown({
         }}
       >
         {answer}
-      </ReactMarkdown>
+      </ResearchMarkdown>
     </div>
   );
 });

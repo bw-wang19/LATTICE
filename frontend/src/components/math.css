@@ -1,0 +1,19 @@
+.katex-display {
+  max-width: 100%;
+  padding: 0.35em 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.katex-display > .katex {
+  width: max-content;
+  min-width: 100%;
+}
+.katex {
+  font-size: 1.08em;
+  overflow-wrap: normal;
+  text-align: initial;
+}
+.katex-error {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

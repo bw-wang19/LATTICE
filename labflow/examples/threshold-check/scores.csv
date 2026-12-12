@@ -1,0 +1,17 @@
+split,label,score
+validation,1,0.95
+validation,1,0.90
+validation,1,0.80
+validation,1,0.40
+validation,0,0.73
+validation,0,0.62
+validation,0,0.29
+validation,0,0.09
+test,1,0.91
+test,1,0.88
+test,1,0.80
+test,1,0.60
+test,0,0.84
+test,0,0.76
+test,0,0.52
+test,0,0.36

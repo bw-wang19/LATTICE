@@ -1,0 +1,149 @@
+# LabFlow 0.4.0
+
+[从零安装与账号配置](../README.md#账号与密钥) · [运行时](#选择运行时和凭证) · [网页](#两种网页入口) · [派工与复核](#派工答疑与验收) · [迁移与开发](#记录迁移与开发)
+
+LabFlow 把科研讨论和执行分成两个角色。你和 **Planner（规划端）** 讨论假设、决定实验范围、核对证据。你授权后，Planner 把任务交给 **Executor（执行端）**，处理执行中的问题，检查结果并按需要求补交。
+
+两个角色可以分别选运行时和模型。默认由 Claude Code 规划、Codex 执行，也可以让 Codex 规划、Claude Code 编辑文件，或两端使用同一运行时。**需要运行命令、测试或训练时，执行端选 Codex。**
+
+## 从终端开始
+
+独立 CLI 需要 Python 3.10 及以上。在仓库的 `labflow/` 子目录运行以下命令。可编辑安装会沿用当前源码，也方便独立网页找到前端构建产物。
+
+```bash
+uv tool install --editable .
+labflow demo
+labflow doctor
+```
+
+`demo` 在临时目录用模拟两端、真实本地 MCP 和 Python 验证一组阈值对照，无需模型账号。`doctor` 检查所选启动器是否存在、API 模式是否设置了密钥。登录和模型额度要在各自运行时确认。
+
+直接运行 `labflow` 会在当前目录打开规划端的原生交互界面。`-C` 指定已有的可信课题目录，也支持没有 Git 的目录。以下示例从 `labflow/` 运行，每次任选一条。
+
+```bash
+labflow -C examples/threshold-check
+labflow --planner codex --executor claude -C examples/threshold-check
+labflow --planner claude-gemini --executor codex --transport app-server -C examples/threshold-check
+```
+
+可以先说“读一下 LAB_NOTES.md。提高阈值少了几次误报，又多了几次漏检？只讨论，先别跑。”选择 Codex 执行后再说“保持数据划分，复算两档阈值，给出完整计数和复现命令。把结果放在新目录，保留原文件。”
+
+## 选择运行时和凭证
+
+下列四个选项都可用于 `--planner` 和 `--executor`。网页也从这四项中选择。启动器和凭证都配置在运行服务的机器上。
+
+| 选项 | 实际启动方式 | 用作执行端时 |
+| --- | --- | --- |
+| `codex` | `codex`，使用本机 Codex CLI 配置和登录 | 在工作区沙箱内读写文件、运行命令和实验 |
+| `claude` | `claude`，使用本机 Claude Code 配置 | 仅检查、编辑项目文件 |
+| `claude-api` | Claude Code 加 `--bare`，从启动进程的环境读取 `ANTHROPIC_API_KEY`，可指定 `ANTHROPIC_BASE_URL` | 仅文件操作，可用工具受 `--bare` 限制 |
+| `claude-gemini` | 内置 `labflow-gemini` 通过 Claude Code 和本地 LiteLLM 接入 Gemini API | 仅检查、编辑项目文件 |
+
+本机 Claude Code 2.1.346 在 `claude-api` 规划模式下提供 Read 和四个 LabFlow 工具，未开放内置的网页搜索。三种 Claude Code 执行方式都要求 CLI 支持 `--restricted` 和结构化输出，均不开放 Shell 或 MCP。
+
+### Gemini 适配器
+
+按[账号与密钥](../README.md#gemini)安装 Claude Code 和 uv，用权限为 `600` 的普通文件 `~/.config/claude-gemini/gemini-api-key` 保存 AI Studio 密钥。启动器按次在本机临时端口拉起 LiteLLM，首次使用需要下载依赖。代理可用 `HTTPS_PROXY` 设置，也可在密钥旁的 `proxy-port` 文件中写本机 HTTP 代理端口。网关退出后释放端口。Google 客户端的账号登录和这个 API 入口相互独立。
+
+显式指定的 `LABFLOW_CLAUDE_GEMINI` 优先。已有密钥文件时自动用内置适配器，否则也可沿用 PATH 中的 `claude-gemini`。外部启动器需要转发 Claude Code 参数和消息，实际模型和推理强度支持由它决定。
+
+### 覆盖默认设置
+
+- 用 `LABFLOW_CODEX`、`LABFLOW_CLAUDE`、`LABFLOW_CLAUDE_GEMINI` 指定对应可执行文件。终端还支持 `--codex` 指定 Codex 路径，`--planner` 也接受自备的 Claude Code 兼容启动器路径。
+- 终端用 `--planner-model` 和 `--executor-model` 分别指定模型，兼容旧参数 `--model` 和 `--codex-model`。留空时沿用运行时默认模型。推理强度用 `--planner-effort` 与 `--executor-effort`，或对应的 `LABFLOW_PLANNER_EFFORT` 与 `LABFLOW_EXECUTOR_EFFORT`。终端默认值可用 `LABFLOW_PLANNER`、`LABFLOW_EXECUTOR`、`LABFLOW_PLANNER_MODEL`、`LABFLOW_EXECUTOR_MODEL` 调整，Codex 执行端也兼容 `LABFLOW_CODEX_MODEL`。
+- 将凭证放在对应 CLI 的登录配置或启动进程的环境中。网页无需填写密钥。聊天、任务和项目记录可能持久保存，请勿粘贴密钥。个人研究偏好可写入 `~/.config/labflow/planner.md`（支持 `XDG_CONFIG_HOME`），内容会进入 Planner 提示词。
+
+## 两种网页入口
+
+两种入口共用 `frontend/dist`。先在 **LATTICE 仓库根目录** 用 Node.js 和 npm 构建前端，前端更新后重新构建并重启服务。只用终端可跳过这一步。
+
+```bash
+cd frontend
+npm ci
+npm run build
+cd ..
+```
+
+### 独立启动一个项目
+
+如果已在 `labflow/` 做过可编辑安装，从 LATTICE 根目录执行以下命令。
+
+```bash
+labflow ui -C labflow/examples/threshold-check
+```
+
+打开 <http://127.0.0.1:8077/>，服务会进入 `#labflow` 页面。端口可用 `--port` 修改。独立入口无需启动 LATTICE 后端。
+
+构建好前端后，在 `labflow/` 下运行 `python build_ui.py` 可生成包含网页的 wheel，安装后即可直接运行 `labflow ui`。若选择普通 `uv build --wheel` 或普通非可编辑安装，另行准备构建好的 `dist` 目录并用 `--frontend` 指定。以下命令仍从仓库根目录运行。
+
+```bash
+labflow ui -C labflow/examples/threshold-check --frontend frontend/dist
+```
+
+### 在 LATTICE 中打开多个项目
+
+在 **LATTICE 仓库根目录** 将两个包安装到同一个 Python 3.11 及以上环境。若还没有 `.venv`，先运行 `uv venv --python 3.11 .venv`。
+
+```bash
+uv pip install --python .venv/bin/python -e . -e ./labflow
+.venv/bin/lattice serve --labflow-project labflow/examples/threshold-check \
+  --labflow-project labflow/examples/literature
+```
+
+使用仓库默认配置时，打开 <http://127.0.0.1:8000/#labflow>。每个 `--labflow-project` 注册一个可信目录，可只传一项，也可重复指定。浏览器只能选择服务端已注册的项目。启用 LabFlow 时服务仅支持本机监听地址。
+
+### 首页展示角色
+
+在「新建对话」首页点角色名或插画，可以切换 14 张静态插画，也可以选「原版曲面」恢复 LATTICE 网格。按 Esc 关闭选择器。
+
+冈部伦太郎和凤凰院凶真各有一张插画，共用 Labmem 001。牧濑红莉栖为 Labmem 004。默认展示穿白大褂、闭眼微微低头的 AMADEUS。旧版红色数字侧影的选择会自动沿用。AMADEUS 和金属乌帕只显示名字。
+
+浏览器按站点保存外观偏好，同一站点下的项目共用。插画随前端打包，选择时无需访问外部服务或调用模型。展示角色和辉光管数字只用于装饰，不改变运行时、提示词或对话历史。
+
+### 网页如何续聊
+
+- 第一次使用可点“离线实验示例”查看合成对照结果。正常发送消息会调用所选运行时，即使 LATTICE 对话图谱仍使用默认的模拟模型，也可能产生费用。
+- 点击薄荷绿色的 Planner 或淡紫色的 Executor 节点，分别选择运行时、模型和推理强度。支持下拉候选和自定义模型 ID。新建对话时可点中间的双向箭头，连同模型一起交换。点输入框下方的建议只会填入草稿。
+- **更换 Planner、其模型或推理强度需要新建对话。** 同一对话可在下一轮切换 Executor 或其模型。更换执行运行时后，引用上一轮的 `run_id` 和产物发起新任务，原执行端会话无法跨运行时续接。
+- LabFlow Web 在本地保存自己的消息历史。续聊时，后端用原生会话 ID 恢复 Planner，只向它提交当前消息。上下文由对应 CLI 管理，网页不会重发整段聊天，也不使用 LATTICE 的对话 DAG、上下文压缩或模型路由。原生会话失效时，可新建对话并让 Planner 查项目记录。
+- 运行中可切换或新建对话，原对话继续运行。每个对话同一时间处理一条消息。进度区显示角色、模型、推理强度、当前阶段与本轮耗时。失败时可将问题放回输入框，检查后自行提交。停止本轮或中断服务后，已完成的文件改动会保留。再次派工前先检查执行记录和产物。
+- 回复支持行内 `$…$`、独立 `$$…$$`、`\(…\)` 和 `\[…\]` 数学公式，代码块和行内代码保留原文。
+
+## 派工、答疑与验收
+
+LabFlow 为本次 Planner 会话加载本地 stdio MCP。Planner 用 `history` 回顾记录，用 `checkpoint` 保存已决定的方向，用 `delegate` 派工，用 `review` 答疑、要求补交、验收或停止并交给你决定。报告中标记 `requires_user` 的问题需要本人决定。
+
+默认每项任务 **最多 3 轮，合计 60 分钟**。首次派工、一次整批答疑、一次补交各占一轮，验收和停止不占轮次。等待 Planner 答复也计时。终端可用 `--rounds 5 --minutes 240` 调整，也支持 `LABFLOW_ROUNDS` 和 `LABFLOW_MINUTES`。两端按各自服务计费，限制时间和轮次无法限制总费用。
+
+终端默认使用 `--transport exec`，执行端在结构化报告中提出问题。Codex 执行端还可用 `--transport app-server` 接收执行中的原生选项题，需兼容的 CLI 和模型。网页默认对 Codex 开启原生问答，终端可设置 `LABFLOW_TRANSPORT`。原生答疑沿用本轮编号，报告式答疑和补交会生成新 `run_id`，并用 `resume_run` 关联前一轮。
+
+默认预授权 LabFlow 的四个工具，Planner 根据对话判断派工范围。若希望人工把关，使用终端 `labflow --confirm`，由规划端按自身规则确认派工和复核。网页没有交互式审批。Claude Code 规划端仅接入 LabFlow MCP，内置工具限于查阅和交互。Codex 规划端使用只读沙箱，Codex 已配置的其他 MCP 仍可能按原有权限生效。
+
+同一项目同一时刻只运行一个 LabFlow 执行任务。Codex 执行端使用 `workspace-write`，网络、设备和工作区外写入受本机沙箱配置影响。LabFlow 检查报告结构、证据字段和列出的项目文件，实验结论仍需结合数据划分与评测协议复核。
+
+## 记录、迁移与开发
+
+| 操作 | 终端命令 |
+| --- | --- |
+| 从当前规划端的原生会话列表恢复讨论 | `labflow --resume` |
+| 查近期决策和各轮状态 | `labflow history` |
+| 查指定轮次的任务、证据、产物和用量 | `labflow history <run_id>` |
+| 导出本项目的 Markdown 记录 | `labflow journal` |
+| 使用真实模型联调一次，消耗账号额度 | `labflow smoke --executor codex` |
+
+项目记录按绝对路径区分，默认根目录是 `~/.local/state/labflow/`，支持 `XDG_STATE_HOME` 或用 `LABFLOW_HOME` 直接指定。每轮记录在项目对应目录的 `<run_id>/run.json`，网页对话在 `web/`。不超过 8 MiB 的产物会记录 SHA-256。终端和网页使用相同的项目路径及状态目录时可以查看同一批执行记录。
+
+迁移时，在课题目录运行 `labflow journal > LAB_NOTES.md`，注意这会覆盖同名文件。将笔记、源码和产物一起带到新机器，重新配置运行时后让 Planner 读取笔记。导出的研究记录不含网页聊天全文、原生会话 ID 或登录配置。可参考[合成实验记录](examples/threshold-check/LAB_NOTES.md)和[文献与实验证据模板](examples/literature/README.md)。
+
+在 `labflow/` 子目录运行测试和构建。离线演示和真实联调各自使用独立的临时目录，校验验证集选出的阈值和两档测试计数。真实联调只派工一次，执行端最多运行 5 分钟。
+
+```bash
+uv sync --frozen
+uv run --frozen pytest -q
+uv run --frozen labflow demo
+uv build --wheel
+# 如需包含网页，先在仓库根目录构建前端，再在 labflow 运行
+uv run --frozen python build_ui.py
+```
+
+将 wheel 带到其他机器后，在存放它的目录运行 `uv tool install ./personal_labflow-0.4.0-py3-none-any.whl`。卸载用 `uv tool uninstall personal-labflow`，项目产物和研究记录会保留。

@@ -1,0 +1,315 @@
+.lf-handoff {
+  display: inline-block;
+}
+.lf-meter {
+  width: clamp(125px, 12vw, 180px);
+  flex-shrink: 0;
+  margin-right: 6px;
+}
+.lf-character-trigger {
+  display: block;
+  text-align: left;
+  border-radius: 6px;
+}
+.lf-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 2.15px;
+  color: #b0cbc3;
+}
+.lf-identity i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ink, var(--accent));
+}
+.lf-identity small {
+  font:
+    500 12px/1.2 ui-monospace,
+    monospace;
+  letter-spacing: 0.09em;
+  color: var(--ink);
+  border-right: 1px solid var(--line);
+  padding-right: 10px;
+}
+.lf-identity b {
+  color: #bbc8d2;
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.65px;
+}
+.lf-identity svg {
+  color: #91a2b0;
+  margin-left: -5px;
+}
+.lf-character-trigger:is(:hover, :focus-visible) .lf-identity :is(b, svg) {
+  color: var(--ink, var(--accent));
+}
+.lf-illustrated {
+  min-height: clamp(160px, min(30dvh, 22vw), 290px);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: flex-start;
+}
+.lf-art {
+  container-type: inline-size;
+  position: absolute;
+  bottom: 10px;
+  left: 345px;
+  width: min(660px, calc(100% - 345px + clamp(0px, (100vw - 1160px)/2, 145px)));
+  max-width: 68dvh;
+  aspect-ratio: 741/320;
+  display: grid;
+  align-items: end;
+}
+.lf-art img {
+  width: 100%;
+  display: block;
+  mask-image:
+    linear-gradient(90deg, transparent, #000 5% 94%, transparent),
+    linear-gradient(transparent, #000 4% 92%, transparent 100%);
+  mask-composite: intersect;
+}
+.lf-art > span {
+  position: absolute;
+  right: 6%;
+  bottom: 9%;
+  display: flex;
+  align-items: baseline;
+  gap: 0.85em;
+  font-size: clamp(10px, 2.4cqw, 15px);
+  color: var(--ink);
+  text-shadow: 0 1px 5px #080b10;
+}
+.lf-art small {
+  font:
+    500 0.9em/1 ui-monospace,
+    monospace;
+  letter-spacing: 0.1em;
+}
+.lf-art b {
+  font-weight: 500;
+  letter-spacing: 0.15em;
+}
+.lf-gallery {
+  padding: 0;
+  width: min(950px, 94vw);
+  max-width: none;
+  max-height: none;
+  border: 1px solid #34424e;
+  border-radius: 16px;
+  background: #10161c;
+  color: var(--text);
+  box-shadow: 0 18px 100px #0009;
+}
+.lf-gallery::backdrop {
+  background: #030609b3;
+  backdrop-filter: blur(5px);
+}
+.lf-gallery-inner {
+  display: flex;
+  flex-direction: column;
+  max-height: 92dvh;
+  padding: 0 20px 20px;
+}
+.lf-gallery-head {
+  display: flex;
+  align-items: center;
+  padding: 20px 4px 16px;
+  gap: 14px;
+}
+.lf-gallery-head h2 {
+  font-size: 18px;
+  font-weight: 540;
+  margin: 6px 0 0;
+}
+.lf-gallery-head > div {
+  margin-right: auto;
+}
+.lf-gallery-list {
+  display: grid;
+  grid-auto-rows: max-content;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+  padding: 4px;
+}
+.lf-portrait {
+  --ink: var(--accent);
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0b1015;
+}
+.lf-portrait:is(:hover, :focus-visible, [aria-pressed="true"]) {
+  border-color: var(--ink);
+}
+.lf-portrait img,
+.lf-portrait .lf-surface {
+  width: 100%;
+  aspect-ratio: 3;
+  display: block;
+}
+.lf-portrait img {
+  object-fit: cover;
+}
+.lf-portrait .lf-surface {
+  position: static;
+  max-height: none;
+  margin: 0;
+}
+.lf-portrait > span {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 13px;
+  background: #151d25;
+}
+.lf-portrait:is(:hover, [aria-pressed="true"]) > span {
+  background: color-mix(in srgb, var(--ink) 11%, #10161c);
+}
+.lf-portrait b {
+  color: var(--ink);
+  font-weight: 520;
+  font-size: 13px;
+}
+.lf-portrait small {
+  color: var(--sub);
+  font:
+    500 11px/1.25 ui-monospace,
+    monospace;
+  letter-spacing: 0.06em;
+}
+.lf-portrait > span svg {
+  margin-left: auto;
+  color: var(--ink);
+}
+@media (min-width: 731px) and (max-width: 1080px) {
+  .lf-art {
+    left: 310px;
+    width: calc(100% - 300px);
+    bottom: 23px;
+  }
+  .lf-illustrated p {
+    max-width: 306px;
+    text-wrap: balance;
+  }
+}
+@media (min-width: 731px) and (max-height: 795px) {
+  .lf-art {
+    max-width: min(58%, 57vh);
+  }
+  .lf-illustrated {
+    min-height: min(25vh, 220px);
+    padding-bottom: 25px;
+  }
+}
+@media (max-width: 850px) {
+  .lf-gallery-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lf-meter {
+    width: 117px;
+  }
+}
+@media (max-width: 730px) {
+  .lf-meter {
+    display: none;
+  }
+  .lf-art {
+    width: 50%;
+    left: auto;
+    right: -4px;
+    bottom: 20%;
+  }
+  .lf-illustrated p {
+    max-width: 48%;
+    text-wrap: balance;
+  }
+  .lf-illustrated h1 {
+    font-size: 25px;
+  }
+  .lf-gallery-inner {
+    padding: 0 9px 12px;
+  }
+  .lf-gallery-head {
+    padding: 14px 5px;
+    gap: 7px;
+  }
+  .lf-gallery-head h2 {
+    font-size: 16px;
+  }
+  .lf-gallery-list {
+    gap: 8px;
+  }
+  .lf-portrait > span {
+    padding: 9px 10px;
+  }
+  .lf-portrait b {
+    font-size: 12px;
+  }
+}
+@media (max-width: 560px) {
+  .lf-illustrated {
+    display: block;
+    min-height: 0;
+  }
+  .lf-illustrated p {
+    max-width: none;
+  }
+  .lf-illustrated .lf-character-trigger {
+    width: 100%;
+  }
+  .lf-art {
+    position: relative;
+    bottom: auto;
+    right: auto;
+    width: min(96%, 39dvh);
+    margin: 0 auto 16px;
+  }
+  .lf-identity small,
+  .lf-identity b {
+    font-size: 12px;
+  }
+  .lf-portrait img,
+  .lf-portrait .lf-surface {
+    aspect-ratio: 2.5;
+    object-position: 10% center;
+  }
+  .lf-portrait > span {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto auto;
+    gap: 3px;
+    min-height: 52px;
+    padding: 7px 9px;
+  }
+  .lf-portrait small {
+    font-size: 10px;
+  }
+  .lf-portrait :is(b, small) {
+    grid-column: 1;
+  }
+  .lf-portrait b:first-child,
+  .lf-portrait > span svg {
+    grid-row: 1 / -1;
+  }
+  .lf-portrait > span svg {
+    grid-column: 2;
+  }
+}
+@media (max-height: 540px) {
+  .lf-art {
+    max-width: 55dvh;
+  }
+  .lf-illustrated {
+    min-height: 0;
+  }
+}

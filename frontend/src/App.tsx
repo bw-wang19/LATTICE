@@ -1,3 +1,8 @@
+import {
+  NewConversation,
+  WorkspaceBrand,
+  WorkspaceSwitch,
+} from "./WorkspaceSwitch";
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
@@ -13,7 +18,6 @@ import {
   Menu,
   MessageSquare,
   Network,
-  Plus,
   RefreshCw,
   Sparkles,
   Waypoints,
@@ -454,24 +458,10 @@ export default function App() {
             void openConversation(DEMO_ID);
           }}
         >
-          <span className="brand-mark">
-            <Waypoints size={23} strokeWidth={1.7} />
-          </span>
-          <span>
-            LATTICE<span className="brand-version">RESEARCH PREVIEW</span>
-          </span>
+          <WorkspaceBrand />
         </a>
-        <button
-          className="new-conversation"
-          onClick={newConversation}
-          disabled={pending}
-        >
-          <Plus size={17} />
-          <span>新建对话</span>
-          <span className="new-arrow">
-            <ArrowRight size={15} />
-          </span>
-        </button>
+        <WorkspaceSwitch />
+        <NewConversation onClick={newConversation} disabled={pending} />
         <div className="nav-section-label">
           工作空间<span>{conversations.length + 1}</span>
         </div>

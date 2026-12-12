@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import json
+from pathlib import Path
 
 from .config import load_settings
 from .service import ChatService
@@ -13,6 +14,12 @@ def _parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     serve = commands.add_parser("serve", help="Start the HTTP API and /docs")
     serve.add_argument("--config", help="YAML path; defaults to LATTICE_CONFIG or config.yaml")
+    serve.add_argument(
+        "--labflow-project",
+        type=Path,
+        action="append",
+        help="为本机 LabFlow 注册可信课题目录，可重复传入",
+    )
     chat = commands.add_parser("chat", help="Run one turn and print its JSON record")
     chat.add_argument("question")
     chat.add_argument("--config")
@@ -64,8 +71,14 @@ def main() -> None:
 
             from .api import create_app
 
+            if args.labflow_project and settings.server.host not in {
+                "127.0.0.1",
+                "localhost",
+                "::1",
+            }:
+                raise ValueError("LabFlow 仅支持本机监听地址。远程访问请使用 SSH 端口转发。")
             uvicorn.run(
-                create_app(settings=settings),
+                create_app(settings=settings, labflow_projects=args.labflow_project),
                 host=settings.server.host,
                 port=settings.server.port,
             )

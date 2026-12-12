@@ -73,14 +73,30 @@ def create_app(
     *,
     settings: Settings | None = None,
     frontend_dist: str | Path | None = None,
+    labflow_projects: list[Path] | None = None,
 ) -> FastAPI:
     settings = settings or load_settings(config_path)
     service = ChatService(settings)
+    # Optional sibling package. No LabFlow request enters ChatService.
+    try:
+        from labflow.web import create_workspace
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"labflow", "labflow.web"}:
+            raise
+        if labflow_projects:
+            raise RuntimeError("请先在仓库根目录安装 ./labflow。") from exc
+        workspace = None
+    else:
+        workspace = create_workspace(labflow_projects or [])
+
     app = FastAPI(
+        lifespan=workspace.router.lifespan_context if workspace is not None else None,
         title="LATTICE",
         description="Automatic conversation DAG and topology-informed context management.",
         version=__version__,
     )
+    if workspace is not None:
+        app.mount("/api/labflow", workspace)
     app.state.service = service
     if settings.server.cors_origins:
         app.add_middleware(

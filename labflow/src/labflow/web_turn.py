@@ -1,0 +1,221 @@
+"""One headless planner turn. Runtime owns context and resumes by native ID."""
+
+import asyncio
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Callable
+
+from .catalog import CODEX, safe_model
+from .cli import planner_command
+from .codex import _read_lines, _stop, _uuid
+from .runtimes import planner_env, planner_profile
+
+
+class PlannerError(RuntimeError):
+    """Only fixed, user-facing messages. Never include raw provider or CLI output."""
+
+
+_FAILURES = (
+    (
+        r"gemini gateway did not start|gemini 网关未启动",
+        "本机 Gemini 网关未启动，请检查 uv、代理连接和密钥文件权限。",
+    ),
+    (r"connection.*proxy|proxy-port|本机代理", "本机代理不可用，请检查代理端口或 HTTPS_PROXY。"),
+    (
+        r"no conversation found|session (?:not found|does not exist)|no (?:saved )?session|no rollout found|failed to resume|could not find (?:conversation|session)",
+        "未找到可恢复的原生会话，请确认项目目录和运行时账号，或新建对话。",
+    ),
+    (
+        r"session .*already in use|session .*locked",
+        "原生会话正被占用，请结束相应的终端会话后再试。",
+    ),
+    (r"thought[_ ]?signature", "模型拒绝了历史工具调用的思考签名，请新建对话并通过实验记录接续。"),
+    (
+        r"context[_ ]length|context window|prompt is too long|too many input tokens|exceeds .*token limit",
+        "上下文超出模型上限，请新建对话并通过实验记录接续。",
+    ),
+    (
+        r"\b429\b|rate[_ ]limit|quota exceeded|resource_exhausted|usage limit",
+        "服务端限流或额度不足，请稍后重试或检查模型配额。",
+    ),
+    (
+        r"\b401\b|unauthorized|authentication[_ ]error|invalid (?:api[_ ]?)?key|api key not valid|not logged in",
+        "模型认证失败，请检查该运行时的账号或 API 密钥。",
+    ),
+    (r"\b403\b|permission_denied|forbidden", "服务端拒绝访问，请核对账号、地区和模型权限。"),
+    (
+        r"model[_ ]not[_ ]found|unknown model|invalid model|models?/[^ ]+ is not found|unsupported model",
+        "模型不可用，请核对模型 ID 及账号权限。",
+    ),
+    (
+        r"timed? ?out|timeout|deadline_exceeded|\b504\b",
+        "连接模型服务超时，请检查网络或代理后重试。",
+    ),
+    (
+        r"econnrefused|network error|connection (?:error|failed|refused|reset)|unable to connect|无法连接本机代理",
+        "无法连接模型服务，请检查网络、代理或本地网关。",
+    ),
+    (r"\b50[023]\b|overloaded_error|service unavailable", "模型服务暂时不可用，请稍后重试。"),
+    (
+        r"invalid_request_error|invalid_argument|\b400\b",
+        "服务端拒绝了请求，请检查模型、推理强度及历史消息兼容性。",
+    ),
+)
+
+
+def _diagnose(value: object) -> str:
+    text = str(value)[:8192].lower()
+    return next((message for pattern, message in _FAILURES if re.search(pattern, text)), "")
+
+
+async def _stderr_hint(stream):
+    # Drain even when the client is verbose. Keep only known classifications.
+    hint = ""
+    while chunk := await stream.read(8192):
+        hint = _diagnose(chunk.decode("utf-8", errors="replace")) or hint
+    return hint
+
+
+def _tool(name: str, arguments) -> str:
+    if name == "review" and isinstance(arguments, dict):
+        decision = arguments.get("decision")
+        if decision in ("answer", "revise"):
+            return decision
+    return name
+
+
+async def run_turn(
+    args, project: Path, text: str, session_id: str | None, progress: Callable[[str, str], None]
+) -> tuple[str, str]:
+    # Workers use their own process groups. Let the bridge stop its active
+    # worker before terminating the planner process group.
+    with tempfile.TemporaryDirectory(prefix="labflow-control-") as directory:
+        return await _run(args, project, text, session_id, progress, Path(directory))
+
+
+async def _run(args, project, text, session_id, progress, control):
+    if session_id is not None and _uuid(session_id) != session_id:
+        raise PlannerError("无效的原生会话编号，请新建对话。")
+    cmd = planner_command(args, project, headless=True, session_id=session_id, control=control)
+    engine = planner_profile(args).engine
+    process = await asyncio.create_subprocess_exec(
+        *cmd,
+        cwd=project,
+        env=planner_env(args, headless=True),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        start_new_session=os.name == "posix",
+        limit=8 * 1024 * 1024,
+    )
+
+    diagnostics = asyncio.create_task(_stderr_hint(process.stderr))
+
+    async def consume() -> tuple[str, str]:
+        native = answer = hint = ""
+        finished = False
+        process.stdin.write(text.encode("utf-8"))
+        await process.stdin.drain()
+        process.stdin.close()
+        async for line in _read_lines(process.stdout):
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            sid = None
+            if engine == "codex":
+                if kind == "thread.started":
+                    sid = event.get("thread_id")
+                    progress("ready", "")
+                elif kind == "item.started":
+                    item = event["item"]
+                    if item.get("type") == "mcp_tool_call" and item.get("server") == "labflow":
+                        progress("tool", _tool(item.get("tool", ""), item.get("arguments")))
+                elif kind == "item.completed" and event["item"].get("type") == "mcp_tool_call":
+                    progress("ready", "")
+                elif kind == "item.completed" and event["item"].get("type") == "agent_message":
+                    answer = event["item"]["text"]
+                    progress("text", answer)
+                elif kind == "turn.completed":
+                    finished = True
+                elif kind in {"turn.failed", "error"}:
+                    hint = _diagnose(event.get("error", event.get("message"))) or hint
+                    finished = False
+            else:
+                if kind == "system" and event.get("subtype") == "init":
+                    sid = event.get("session_id")
+                    progress("ready", "")
+                    if model := safe_model(event.get("model")):
+                        progress("model", model)
+                    effort = event.get("effort") or event.get("effortLevel")
+                    if effort in CODEX:
+                        progress("effort", effort)
+                elif kind == "user":
+                    progress("ready", "")
+                elif kind == "assistant" and event.get("error"):
+                    hint = _diagnose((event.get("error"), event.get("message"))) or hint
+                elif kind == "assistant":
+                    if model := safe_model(event["message"].get("model")):
+                        progress("model", model)
+                    for block in event["message"]["content"]:
+                        if block.get("type") == "tool_use":
+                            progress(
+                                "tool",
+                                _tool(
+                                    block["name"].removeprefix("mcp__labflow__"), block.get("input")
+                                ),
+                            )
+                        elif block.get("type") == "text":
+                            progress("text", block["text"])
+                elif kind == "result":
+                    sid = event.get("session_id")
+                    finished = not event.get("is_error") and event.get("subtype") in (
+                        "success",
+                        None,
+                    )
+                    answer = event.get("result") or ""
+                    if not finished:
+                        hint = _diagnose((answer, event.get("errors"))) or hint
+            if sid:
+                expected = native or session_id
+                native = _uuid(sid)
+                if not native or (expected and expected != native):
+                    raise PlannerError(
+                        hint or "规划端返回的原生会话编号不匹配，已停止。原对话已保留。"
+                    )
+        await process.wait()
+        stderr_hint = await diagnostics
+        if process.returncode or not finished or not native or not answer.strip():
+            if hint or stderr_hint:
+                raise PlannerError(hint or stderr_hint)
+            phase = "恢复原生会话" if session_id else "启动规划端"
+            if native:
+                phase = "生成回复"
+            if finished and native and not answer.strip():
+                raise PlannerError("规划端返回了空回复，请核查执行记录后重试。")
+            raise PlannerError(
+                f"{phase}时未收到完整结果（退出码 {process.returncode}）。请核查执行记录后重试。"
+            )
+        return native, answer.strip()
+
+    try:
+        return await asyncio.wait_for(consume(), args.minutes * 60 + 120)
+    except BaseException:
+        try:
+            (control / "stop").touch()
+            for _ in range(30):
+                if not (control / "listening").exists():
+                    break
+                await asyncio.sleep(0.05)
+        finally:
+            await _stop(process)
+        raise
+    finally:
+        diagnostics.cancel()
+        await asyncio.gather(diagnostics, return_exceptions=True)

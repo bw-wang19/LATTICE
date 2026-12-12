@@ -1,0 +1,1043 @@
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  ArrowUpRight,
+  CornerDownLeft,
+  ChevronRight,
+  ChartNoAxesCombined,
+  ArrowRightLeft,
+  Check,
+  CircleAlert,
+  Folder,
+  FolderOpen,
+  History,
+  Lightbulb,
+  LoaderCircle,
+  Menu,
+  MessageSquare,
+  PanelLeft,
+  Search,
+  SlidersHorizontal,
+  Square,
+  X,
+  FileSearch,
+  ListChecks,
+  Play,
+  Clock3,
+} from "lucide-react";
+import { ResearchMarkdown } from "../components/ResearchMarkdown";
+import {
+  NewConversation,
+  WorkspaceBrand,
+  WorkspaceSwitch,
+  FlowMark,
+} from "../WorkspaceSwitch";
+import { CharacterPicker, initialArtwork } from "./CharacterPicker";
+import meter from "./portraits/meter.webp";
+import { RoleMark } from "./RoleMark";
+import { Popover } from "./Popover";
+import { Records, date } from "./Records";
+import { RuntimePicker } from "./RuntimePicker";
+import { TurnStatus } from "./TurnStatus";
+import {
+  defaultConfig,
+  effortsFor,
+  empty,
+  recall,
+  remember,
+  request,
+} from "./api";
+import type { Chat, Config, Meta, Overview, Project, Run } from "./api";
+import "./labflow.css";
+
+const suggestions = [
+  {
+    icon: Lightbulb,
+    label: "讨论研究思路",
+    text: "先只讨论。帮我梳理以下研究想法，找出关键假设和最有力的反例。\n",
+  },
+  {
+    icon: ListChecks,
+    label: "设计对照实验",
+    text: "请帮我设计一个能区分两种解释的最小对照实验，先不要运行。\n",
+  },
+  {
+    icon: FileSearch,
+    label: "检查实验进度",
+    text: "请检查项目的实验记录和现有产物，告诉我已经完成了什么、还缺什么。不要修改文件或启动新实验。",
+  },
+];
+function errorText(e: unknown) {
+  return e instanceof Error ? e.message : "无法连接工作台";
+}
+type Panel = "planner" | "executor" | "settings" | "records" | null;
+const progressFields = [
+  "stage",
+  "preview",
+  "started",
+  "active_role",
+  "active_model",
+  "active_effort",
+] as const;
+function initialConfig(project: string, meta: Meta) {
+  const cfg = { ...defaultConfig };
+  try {
+    Object.assign(cfg, JSON.parse(recall(project + ".config") || "{}"));
+  } catch {
+    /* Use defaults */
+  }
+  for (const key of ["planner", "executor"] as const) {
+    const profile = meta.profiles.find((p) => p.id === cfg[key] && !p.problem);
+    const effort = `${key}_effort` as const;
+    const model = `${key}_model` as const;
+    if (!profile) {
+      cfg[key] =
+        meta.profiles.find((p) => !p.problem)?.id || defaultConfig[key];
+      cfg[model] = "";
+      cfg[effort] = "";
+    } else if (!effortsFor(profile, cfg[model]).includes(cfg[effort])) {
+      cfg[effort] = "";
+    }
+  }
+  return cfg;
+}
+
+export default function LabFlow() {
+  const [meta, setMeta] = useState<Meta>();
+  const [project, setProject] = useState<Project>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    request<Meta>("meta")
+      .then((data) => {
+        if (active) {
+          setMeta(data);
+          setProject(
+            data.projects.find((p) => p.id === recall("project")) ||
+              data.projects[0],
+          );
+        }
+      })
+      .catch((e) => {
+        if (active) setError(errorText(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+  if (!meta)
+    return (
+      <div className="lf lf-loading">
+        <FlowMark size={32} />
+        {error || "正在连接 LabFlow…"}
+        <a href="#lattice">返回 LATTICE</a>
+      </div>
+    );
+  return (
+    <Workspace
+      key={project?.id}
+      meta={meta}
+      project={project}
+      choose={(p) => {
+        setProject(p);
+        remember("project", p.id);
+      }}
+    />
+  );
+}
+
+// Unsent text stays in this tab, separate from either runtime's history.
+const drafts = new Map<string, string>();
+
+function Workspace({
+  meta,
+  project,
+  choose,
+}: {
+  meta: Meta;
+  project?: Project;
+  choose: (p: Project) => void;
+}) {
+  const pid = project?.id || "";
+  const [config, setConfig] = useState(() => initialConfig(pid, meta));
+  const [artwork, setArtwork] = useState(initialArtwork);
+  const [panel, setPanel] = useState<Panel>(null);
+  const [collapsed, setCollapsed] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
+  const [error, setError] = useState("");
+  const [search, setSearch] = useState(false);
+  const [query, setQuery] = useState("");
+  const [list, setList] = useState<Overview>(empty);
+  const [chat, setChat] = useState<Chat>();
+  const [loading, setLoading] = useState(!!pid);
+  const draftKey = pid + "/" + (chat?.id || "new");
+  const [draft, updateDraft] = useState(() => drafts.get(pid + "/new") || "");
+  function setDraft(value: string) {
+    if (value) drafts.set(draftKey, value);
+    else drafts.delete(draftKey);
+    updateDraft(value);
+  }
+  const [busy, setBusy] = useState(false);
+  const [demo, setDemo] = useState<Run>();
+  const navigation = useRef(0);
+  const listing = useRef(0);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const composer = useRef<HTMLDivElement>(null);
+  const messages = useRef<HTMLDivElement>(null);
+  const sticky = useRef(true);
+  const active = chat?.state === "running";
+  const pending = active || busy;
+  const navigating = busy || loading;
+  const background = list.chats.filter(
+    (c) => c.state === "running" && c.id !== chat?.id,
+  ).length;
+  const label = (id: string) => meta.profiles.find((p) => p.id === id)?.label;
+  const canSend =
+    !!pid &&
+    !!draft.trim() &&
+    !pending &&
+    !loading &&
+    !meta.profiles.some(
+      (p) => (config.executor === p.id || config.planner === p.id) && p.problem,
+    );
+  const visible = list.chats
+    .filter((c) => c.title.toLowerCase().includes(query.trim().toLowerCase()))
+    .map((c) => (chat && c.id === chat.id ? chat : c));
+  const refresh = useCallback(async () => {
+    if (!pid) return empty;
+    const ticket = ++listing.current;
+    const items = await request<Overview>(pid + "/workspace");
+    if (listing.current === ticket) setList(items);
+    return items;
+  }, [pid]);
+  const open = useCallback(
+    async (id: string) => {
+      const ticket = ++navigation.current;
+      setError("");
+      setPanel(null);
+      setNavOpen(false);
+      setDemo(undefined);
+      setLoading(true);
+      try {
+        const row = id ? await request<Chat>(pid + "/chats/" + id) : undefined;
+        if (navigation.current !== ticket) return;
+        setChat(row);
+        setConfig(
+          row ? { ...defaultConfig, ...row.config } : initialConfig(pid, meta),
+        );
+        updateDraft(drafts.get(pid + "/" + (id || "new")) || "");
+        sticky.current = true;
+        remember(pid + ".last", id);
+      } catch (e) {
+        if (navigation.current === ticket) setError(errorText(e));
+      } finally {
+        if (navigation.current === ticket) setLoading(false);
+      }
+    },
+    [pid, meta],
+  );
+  useEffect(() => {
+    if (!pid) return;
+    let active = true;
+    refresh()
+      .then((items) => {
+        if (!active) return;
+        const last = recall(pid + ".last");
+        const current = items.chats.find((c) => c.id === last);
+        if (current) void open(current.id);
+        else setLoading(false);
+      })
+      .catch((e) => {
+        if (active) {
+          setError(errorText(e));
+          setLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+      navigation.current++;
+      listing.current++;
+    };
+  }, [pid, refresh, open]);
+  useEffect(() => {
+    // Background chats only need a summary. Never let their progress replace
+    // the selected chat, change the current draft or move the scroll position.
+    if (!background || navigating) return;
+    let alive = true;
+    const poll = async () => {
+      try {
+        await refresh();
+      } catch {
+        // Retry quietly without hiding a foreground error or interrupting input.
+      }
+      if (alive) timeout = window.setTimeout(poll, 2500);
+    };
+    let timeout = window.setTimeout(poll, 2500);
+    return () => {
+      alive = false;
+      clearTimeout(timeout);
+    };
+  }, [background, navigating, refresh]);
+  useEffect(() => {
+    if (!active || !chat || navigating) return;
+    const ticket = navigation.current;
+    let alive = true;
+    const current = () => alive && navigation.current === ticket;
+    let timeout = 0;
+    const poll = async () => {
+      try {
+        const row = await request<Chat>(
+          pid + "/chats/" + chat.id + "?progress=1",
+        );
+        if (!current()) return;
+        setChat((previous) => {
+          if (previous?.id !== row.id || previous.state !== "running")
+            return previous;
+          if (row.state !== "running") return row;
+          // The timer ticks locally. An unchanged poll should not rerender history.
+          return progressFields.every((key) => previous[key] === row[key])
+            ? previous
+            : { ...previous, ...row };
+        });
+        setError("");
+        if (row.state !== "running") {
+          await refresh();
+          return;
+        }
+      } catch (e) {
+        if (current()) setError(errorText(e));
+      }
+      if (current()) timeout = window.setTimeout(poll, 1100);
+    };
+    timeout = window.setTimeout(poll, 450);
+    return () => {
+      alive = false;
+      clearTimeout(timeout);
+    };
+  }, [active, chat?.id, navigating, pid, refresh]);
+  useEffect(() => {
+    const close = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDemo(undefined);
+        setPanel(null);
+        setNavOpen(false);
+      }
+    };
+    const outside = (e: PointerEvent) => {
+      if (panel !== "records" && !composer.current?.contains(e.target as Node))
+        setPanel(null);
+    };
+    window.addEventListener("keydown", close);
+    document.addEventListener("pointerdown", outside);
+    return () => {
+      window.removeEventListener("keydown", close);
+      document.removeEventListener("pointerdown", outside);
+    };
+  }, [panel]);
+  useEffect(() => {
+    const box = messages.current;
+    if (box && sticky.current) box.scrollTop = box.scrollHeight;
+  }, [
+    chat?.id,
+    chat?.messages.length,
+    chat?.stage,
+    chat?.preview,
+    pending,
+    demo,
+  ]);
+  useEffect(() => {
+    const field = input.current;
+    if (field) {
+      field.style.height = "auto";
+      field.style.height = Math.min(180, field.scrollHeight) + "px";
+    }
+  }, [draft, chat?.id, loading]);
+  function change(c: Config) {
+    setConfig(c);
+    remember(pid + ".config", JSON.stringify(c));
+  }
+  function toggle(key: Panel) {
+    setPanel((prev) => (prev === key ? null : key));
+  }
+  async function send() {
+    if (!canSend) return;
+    const ticket = ++navigation.current;
+    setBusy(true);
+    setError("");
+    setPanel(null);
+    sticky.current = true;
+    try {
+      // A still-running pre-0.4 server rejects the two new options.
+      const legacy = !meta.profiles[0]?.models;
+      const row = await request<Chat>(pid + "/messages", {
+        ...config,
+        planner_effort: legacy ? undefined : config.planner_effort,
+        executor_effort: legacy ? undefined : config.executor_effort,
+        text: draft,
+        chat_id: chat?.id ?? null,
+      });
+      if (navigation.current !== ticket) return;
+      setChat(row);
+      drafts.delete(draftKey);
+      updateDraft("");
+      remember(pid + ".last", row.id);
+      await refresh();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function stop() {
+    if (!active || !chat || navigating) return;
+    ++navigation.current;
+    setBusy(true);
+    try {
+      setChat(await request<Chat>(pid + "/chats/" + chat.id + "/stop", {}));
+      await refresh();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function preview() {
+    setBusy(true);
+    setPanel(null);
+    setNavOpen(false);
+    setError("");
+    try {
+      setDemo(await request<Run>("demo", {}));
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const noHistory = !chat && !loading;
+  const turns = chat?.messages.filter((m) => m.role === "user").length || 0;
+  let turn = 0;
+  return (
+    <div className={"lf" + (collapsed ? " lf-collapsed" : "")}>
+      {navOpen && (
+        <button
+          className="sidebar-backdrop"
+          aria-label="关闭导航"
+          onClick={() => setNavOpen(false)}
+        />
+      )}
+      <aside
+        className={"sidebar" + (navOpen ? " is-open" : "")}
+        aria-label="LabFlow 导航"
+      >
+        <div className="brand">
+          <WorkspaceBrand solo={meta.standalone} />
+        </div>
+        {!meta.standalone && <WorkspaceSwitch lab />}
+        <NewConversation
+          disabled={!pid || navigating}
+          onClick={() => {
+            void open("");
+            setQuery("");
+            setTimeout(() => input.current?.focus(), 0);
+          }}
+        />
+        <div className="nav-section-label">
+          项目<span>{meta.projects.length}</span>
+        </div>
+        <div className="lf-projects">
+          {meta.projects.map((p) => (
+            <button
+              title={p.path}
+              className={"lf-link" + (pid === p.id ? " current" : "")}
+              aria-current={pid === p.id ? "true" : undefined}
+              disabled={navigating}
+              key={p.id}
+              onClick={() => {
+                setNavOpen(false);
+                choose(p);
+              }}
+            >
+              {p.id === pid ? <FolderOpen size={17} /> : <Folder size={17} />}
+              <span>{p.name}</span>
+              {p.id === pid && <Check size={14} />}
+            </button>
+          ))}
+          {!pid && <span className="history-empty">暂未连接项目</span>}
+        </div>
+        <div className="nav-section-label lf-chat-section">
+          对话
+          {background > 0 && (
+            <span role="status">{background} 个对话在后台运行</span>
+          )}
+          <button
+            className="lf-icon"
+            aria-label="搜索 LabFlow 对话"
+            disabled={!pid}
+            onClick={() => {
+              setQuery("");
+              setSearch(!search);
+            }}
+          >
+            <Search size={15} />
+          </button>
+        </div>
+        {search && (
+          <input
+            className="lf-search"
+            placeholder="搜索标题"
+            value={query}
+            autoFocus
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
+        <div className="lf-history">
+          {visible.map((row) => (
+            <button
+              key={row.id}
+              className={
+                "conversation-nav" + (row.id === chat?.id ? " is-active" : "")
+              }
+              aria-current={row.id === chat?.id ? "page" : undefined}
+              disabled={navigating}
+              onClick={() => void open(row.id)}
+              title={row.title}
+            >
+              {row.state === "running" ? (
+                <LoaderCircle size={15} className="lf-spin" aria-hidden />
+              ) : (
+                <MessageSquare size={15} />
+              )}
+              <span>
+                <strong>{row.title}</strong>
+                <small>
+                  {label(row.config.planner)} ·{" "}
+                  {row.state === "running"
+                    ? "运行中"
+                    : row.state === "stopped"
+                      ? "已停止"
+                      : row.state === "error"
+                        ? "出错"
+                        : date(row.updated)}
+                </small>
+              </span>
+              {row.id === chat?.id && <span className="active-dot" />}
+            </button>
+          ))}
+          {!visible.length && (
+            <div className="history-empty">
+              {query ? "没有匹配的对话" : "还没有对话"}
+            </div>
+          )}
+        </div>
+        <div className="lf-side-end">
+          <button
+            className="lf-link"
+            onClick={() => void preview()}
+            disabled={pending || loading}
+          >
+            <Play size={15} />
+            离线实验示例
+          </button>
+          {pid && (
+            <button
+              className="lf-link"
+              onClick={() => {
+                setNavOpen(false);
+                setPanel("settings");
+              }}
+              disabled={pending}
+            >
+              <SlidersHorizontal size={16} />
+              工作流设置
+            </button>
+          )}
+        </div>
+      </aside>
+      <main className="lf-main">
+        <header className="lf-head">
+          <button
+            className="lf-icon lf-mobile-menu"
+            aria-label="打开导航"
+            aria-description={
+              background ? `${background} 个对话在后台运行` : undefined
+            }
+            onClick={() => setNavOpen(true)}
+          >
+            <Menu size={18} />
+            {background > 0 && <span className="active-dot" aria-hidden />}
+          </button>
+          <button
+            className="lf-icon lf-collapse"
+            aria-label={collapsed ? "打开导航" : "收起导航"}
+            aria-description={
+              background ? `${background} 个对话在后台运行` : undefined
+            }
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            <PanelLeft size={16} />
+            {collapsed && background > 0 && (
+              <span className="active-dot" aria-hidden />
+            )}
+          </button>
+          <b>LabFlow</b>
+          <ChevronRight size={13} />
+          <span title={project?.path}>
+            {chat?.title || project?.name || "离线体验"}
+          </span>
+          <div className="lf-spacer" />
+          {noHistory && artwork && (
+            <img
+              className="lf-meter"
+              src={meter}
+              alt="1.048596"
+              title="世界线变动率 · 1.048596"
+            />
+          )}
+          {!!turns && (
+            <span className="lf-count">
+              {String(turns).padStart(2, "0")} <small>TURNS</small>
+            </span>
+          )}
+          <button
+            className="lf-action"
+            onClick={() => {
+              toggle("records");
+              void refresh().catch((e) => setError(errorText(e)));
+            }}
+            disabled={!pid}
+          >
+            <History size={16} />
+            运行记录
+          </button>
+        </header>
+        <div className={"lf-content" + (noHistory ? " fresh" : "")}>
+          {loading ? (
+            <div className="lf-wait">
+              <LoaderCircle className="lf-spin" size={18} />
+              正在读取项目…
+            </div>
+          ) : !chat ? (
+            <div
+              className={
+                "lf-column lf-intro" + (artwork ? " lf-illustrated" : "")
+              }
+            >
+              <CharacterPicker current={artwork} onChange={setArtwork} />
+              <h1>{pid ? "今天想研究什么？" : "从一次对照实验开始"}</h1>
+              <p>
+                {pid ? (
+                  <>
+                    先和 Planner 推敲想法，
+                    <wbr />
+                    <span className="lf-handoff">
+                      需要实验时再交给 Executor。
+                    </span>
+                  </>
+                ) : (
+                  "用一组本地合成数据，观察阈值如何影响误报和召回。"
+                )}
+              </p>
+            </div>
+          ) : (
+            <div
+              className="lf-messages"
+              ref={messages}
+              onScroll={(e) => {
+                const b = e.currentTarget;
+                sticky.current =
+                  b.scrollHeight - b.scrollTop - b.clientHeight < 90;
+              }}
+            >
+              <div className="lf-column">
+                {chat.messages.map((m, i) =>
+                  m.role === "user" ? (
+                    <div className="lf-user" key={i}>
+                      <div className="lf-turn-label">
+                        <span>{String(++turn).padStart(2, "0")}</span>YOU
+                      </div>
+                      <div className="lf-question">{m.text}</div>
+                      {m.error && (
+                        <small>
+                          {m.error}
+                          {!active && !navigating && !draft && (
+                            <button
+                              className="lf-restore"
+                              onClick={() => {
+                                setDraft(m.text);
+                                input.current?.focus();
+                              }}
+                            >
+                              放回输入框
+                            </button>
+                          )}
+                        </small>
+                      )}
+                    </div>
+                  ) : (
+                    <Answer
+                      key={i}
+                      text={m.text}
+                      name={label(chat.config.planner)}
+                    />
+                  ),
+                )}
+                {active && (
+                  <div className="lf-current">
+                    <TurnStatus chat={chat} profiles={meta.profiles} />
+                    {chat.preview && (
+                      <div className="lf-agent">
+                        <ResearchMarkdown disallowedElements={["img"]}>
+                          {chat.preview}
+                        </ResearchMarkdown>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+          {!loading && (
+            <div className="lf-column lf-input-area">
+              {error && (
+                <div role="alert" className="lf-error">
+                  <CircleAlert size={16} />
+                  {error}
+                  <button
+                    className="lf-icon"
+                    aria-label="关闭提示"
+                    onClick={() => setError("")}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+              )}
+              {!!pid ? (
+                <div className="lf-composer" ref={composer}>
+                  <div className="lf-controls">
+                    <RuntimePicker
+                      role="planner"
+                      profiles={meta.profiles}
+                      config={config}
+                      open={panel === "planner"}
+                      onToggle={() => toggle("planner")}
+                      onChange={change}
+                      locked={!!chat}
+                      disabled={pending}
+                    />
+                    <div className="lf-bridge">
+                      <button
+                        className="lf-icon lf-swap"
+                        title={chat ? "新建对话可交换角色" : "交换角色"}
+                        aria-label="交换角色"
+                        disabled={pending || !!chat}
+                        onClick={() => {
+                          setPanel(null);
+                          change({
+                            ...config,
+                            planner: config.executor,
+                            executor: config.planner,
+                            executor_model: config.planner_model,
+                            planner_model: config.executor_model,
+                            executor_effort: config.planner_effort,
+                            planner_effort: config.executor_effort,
+                          });
+                        }}
+                      >
+                        <ArrowRightLeft size={15} />
+                      </button>
+                    </div>
+                    <RuntimePicker
+                      role="executor"
+                      profiles={meta.profiles}
+                      config={config}
+                      open={panel === "executor"}
+                      onToggle={() => toggle("executor")}
+                      onChange={change}
+                      locked={false}
+                      disabled={pending}
+                    />
+                  </div>
+                  <div className="lf-editor">
+                    <textarea
+                      ref={input}
+                      readOnly={busy}
+                      aria-label="发送给 Planner 的消息"
+                      rows={noHistory ? 3 : 2}
+                      placeholder={
+                        active
+                          ? "本轮仍在进行，可以先写下一个问题…"
+                          : noHistory
+                            ? "写下研究问题、假设，或一项想验证的实验…"
+                            : "继续和 Planner 讨论…"
+                      }
+                      maxLength={40000}
+                      value={draft}
+                      onFocus={() => setPanel(null)}
+                      onChange={(e) => setDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === "Enter" &&
+                          !e.shiftKey &&
+                          !e.nativeEvent.isComposing
+                        ) {
+                          e.preventDefault();
+                          void send();
+                        }
+                      }}
+                    />
+                    <div className="lf-tools">
+                      <button
+                        className="lf-config"
+                        onClick={() => toggle("settings")}
+                        aria-label="设置轮数和时限"
+                        aria-description={`单次派工最多 ${config.rounds} 轮，共 ${config.minutes} 分钟`}
+                        title="单次派工的总预算，点击查看说明或调整"
+                        aria-expanded={panel === "settings"}
+                        disabled={pending}
+                      >
+                        <SlidersHorizontal size={15} />
+                        {config.rounds} 轮 <span>·</span> {config.minutes} 分钟
+                      </button>
+                      {panel === "settings" && (
+                        <Popover label="工作流设置">
+                          <div className="lf-pop-title">
+                            <Clock3 size={16} />
+                            单次派工总预算
+                            <button
+                              className="lf-icon"
+                              aria-label="关闭设置"
+                              onClick={() => setPanel(null)}
+                            >
+                              <X size={15} />
+                            </button>
+                          </div>
+                          <label className="lf-field">
+                            沟通轮数
+                            <input
+                              type="number"
+                              aria-describedby="lf-budget-description"
+                              min="1"
+                              max="20"
+                              value={config.rounds || ""}
+                              onChange={(e) =>
+                                change({
+                                  ...config,
+                                  rounds: Math.min(
+                                    20,
+                                    Math.trunc(+e.target.value),
+                                  ),
+                                })
+                              }
+                              onBlur={() =>
+                                change({
+                                  ...config,
+                                  rounds: Math.max(1, config.rounds),
+                                })
+                              }
+                            />
+                          </label>
+                          <label className="lf-field">
+                            总时限（分钟）
+                            <input
+                              type="number"
+                              aria-describedby="lf-budget-description"
+                              min="1"
+                              max="1440"
+                              value={config.minutes || ""}
+                              onChange={(e) =>
+                                change({
+                                  ...config,
+                                  minutes: Math.min(
+                                    1440,
+                                    Math.trunc(+e.target.value),
+                                  ),
+                                })
+                              }
+                              onBlur={() =>
+                                change({
+                                  ...config,
+                                  minutes: Math.max(1, config.minutes),
+                                })
+                              }
+                            />
+                          </label>
+                          <p id="lf-budget-description">
+                            首次执行、每次答疑和补交各计一轮，等待答复也计时。预算只用于本次派工，与你和
+                            Planner 的对话次数无关。
+                          </p>
+                          {config.executor === "codex" && (
+                            <>
+                              <label className="lf-field">
+                                Codex 原生问答
+                                <input
+                                  type="checkbox"
+                                  aria-describedby="lf-native-description"
+                                  checked={config.native}
+                                  onChange={(e) =>
+                                    change({
+                                      ...config,
+                                      native: e.target.checked,
+                                    })
+                                  }
+                                />
+                              </label>
+                              <p id="lf-native-description">
+                                开启后，Codex
+                                可在执行中提出带选项的问题，Planner
+                                可直接回答。关闭后，Codex 将问题写进报告，由
+                                Planner 复核时答复。
+                              </p>
+                            </>
+                          )}
+                        </Popover>
+                      )}
+                      {config.executor === "codex" ? (
+                        <button
+                          className="lf-transport"
+                          onClick={() => toggle("settings")}
+                          aria-expanded={panel === "settings"}
+                          title="查看 Codex 问答方式"
+                          disabled={pending}
+                        >
+                          {config.native ? "原生问答" : "报告式问答"}
+                        </button>
+                      ) : (
+                        <span className="lf-transport">执行端仅可读写文件</span>
+                      )}
+                      <div className="lf-spacer" />
+                      <span className="lf-hint">Shift + Enter 换行</span>
+                      {active ? (
+                        <button
+                          className="lf-send"
+                          aria-label="停止本轮"
+                          onClick={() => void stop()}
+                          disabled={busy}
+                        >
+                          停止 <Square size={13} fill="currentColor" />
+                        </button>
+                      ) : (
+                        <button
+                          className="lf-send"
+                          aria-label="发送消息"
+                          disabled={!canSend}
+                          onClick={() => void send()}
+                        >
+                          {busy ? (
+                            <LoaderCircle className="lf-spin" size={18} />
+                          ) : (
+                            <>
+                              发送 <CornerDownLeft size={15} />
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="lf-onboard">
+                  <button
+                    className="lf-action"
+                    disabled={busy}
+                    onClick={() => void preview()}
+                  >
+                    <Play size={15} />
+                    {busy ? "正在执行…" : "运行离线示例"}
+                  </button>
+                  <p>在后端启动时指定课题目录，即可开启真实对话。</p>
+                  <code>lattice serve --labflow-project /path/to/project</code>
+                </div>
+              )}
+              {noHistory && pid && (
+                <div className="lf-prompts">
+                  {suggestions.map((s) => (
+                    <button
+                      key={s.label}
+                      disabled={busy}
+                      onClick={() => {
+                        setDraft(s.text);
+                        input.current?.focus();
+                      }}
+                    >
+                      <s.icon size={15} />
+                      {s.label}
+                      <ArrowUpRight size={13} />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </main>
+      {panel === "records" && (
+        <Records project={pid} overview={list} close={() => setPanel(null)} />
+      )}
+      {demo && (
+        <>
+          <button
+            className="lf-scrim"
+            aria-label="返回对话"
+            onClick={() => setDemo(undefined)}
+          />
+          <article className="lf-demo" role="dialog" aria-label="离线实验结果">
+            <div className="lf-pop-title">
+              <ChartNoAxesCombined size={18} />
+              离线实验结果
+              <button
+                className="lf-icon"
+                aria-label="关闭示例"
+                onClick={() => setDemo(undefined)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <h2>提高阈值能减少误报吗？</h2>
+            <p>{demo.summary}</p>
+            {demo.evidence?.map((s) => (
+              <div key={s} className="lf-evidence">
+                {s}
+              </div>
+            ))}
+            <small>本机合成数据 · 真实 MCP 和 Python 计算 · 未调用模型</small>
+          </article>
+        </>
+      )}
+    </div>
+  );
+}
+
+const Answer = memo(function Answer({
+  text,
+  name,
+}: {
+  text: string;
+  name?: string;
+}) {
+  return (
+    <article className="lf-agent">
+      <h3>
+        <RoleMark role="planner" size={18} />
+        {name}
+        <span>Planner</span>
+      </h3>
+      <ResearchMarkdown
+        disallowedElements={["img"]}
+        components={{
+          table: ({ children }) => (
+            <div className="lf-table">
+              <table>{children}</table>
+            </div>
+          ),
+          a: (props) => (
+            <a href={props.href} rel="noreferrer" target="_blank">
+              {props.children}
+            </a>
+          ),
+        }}
+      >
+        {text}
+      </ResearchMarkdown>
+    </article>
+  );
+});

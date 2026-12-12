@@ -6,6 +6,10 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      "/api/labflow": {
+        target: process.env.LATTICE_API_TARGET || "http://127.0.0.1:8000",
+        changeOrigin: false,
+      },
       "/api": process.env.LATTICE_API_TARGET || "http://127.0.0.1:8000",
       "/healthz": process.env.LATTICE_API_TARGET || "http://127.0.0.1:8000",
       "/docs": process.env.LATTICE_API_TARGET || "http://127.0.0.1:8000",

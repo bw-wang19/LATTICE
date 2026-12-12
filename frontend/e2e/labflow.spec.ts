@@ -1,0 +1,461 @@
+import { test, expect } from "@playwright/test";
+
+test.beforeEach(async ({ request }) => {
+  test.skip(
+    (
+      await request.get("/api/labflow/meta", { headers: { "X-LabFlow": "1" } })
+    ).status() === 404,
+    "Standalone LATTICE install",
+  );
+});
+
+test("concurrent chats keep their own progress, drafts and stop buttons", async ({
+  page,
+}) => {
+  await page.goto("/#labflow");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  const stop = page.getByRole("button", { name: "停止本轮" });
+  const start = page.getByRole("button", { name: "新建对话" });
+  const first = page.getByRole("button", { name: /请等待，分析第一组数据/ });
+  const second = page.getByRole("button", { name: /讨论第二组数据/ });
+  const progress = page.getByRole("status", { name: "本轮状态" });
+  const timer = page.getByRole("timer", { name: "本轮耗时" });
+  async function setPlanner(model: string, effort: string) {
+    await page.getByRole("button", { name: /Planner 运行时/ }).click();
+    const picker = page.getByRole("dialog", { name: "选择 Planner" });
+    await picker
+      .getByRole("combobox", { name: "模型", exact: true })
+      .selectOption(model);
+    await picker
+      .getByRole("combobox", { name: "推理强度" })
+      .selectOption(effort);
+    await page.keyboard.press("Escape");
+  }
+  await setPlanner("sonnet", "high");
+  await input.fill("请等待，分析第一组数据");
+  await input.press("Enter");
+  await expect(first).toContainText("运行中");
+  await expect(progress).toContainText("Planner");
+  await expect(progress).toContainText("思考");
+  await expect(progress).toContainText("Claude Sonnet");
+  await expect(progress).toContainText("推理强度 高");
+  await expect(timer).toHaveText(/^\d\d:\d\d$/);
+  await expect(timer).not.toHaveText(await timer.innerText());
+  await page.reload();
+  expect(await timer.innerText()).not.toBe("00:00");
+  await expect(start).toBeEnabled();
+  await start.click();
+  await expect(timer).toHaveCount(0);
+  await expect(input).toHaveValue("");
+  await expect(page.getByText("1 个对话在后台运行")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("今天想研究什么？")).toBeVisible();
+  await setPlanner("haiku", "low");
+  await input.fill("讨论第二组数据");
+  await input.press("Enter");
+  await expect(page.getByRole("article")).toContainText("讨论第二组数据");
+  await page.reload();
+  await expect(page.getByRole("article")).toContainText("讨论第二组数据");
+  await expect(first).toContainText("运行中");
+  await expect(second).toHaveAttribute("aria-current", "page");
+
+  await input.fill("请等待，继续处理第二组");
+  await input.press("Enter");
+  await expect(stop).toBeEnabled();
+  await expect(progress).toContainText("Claude Haiku");
+  await expect(progress).toContainText("推理强度 低");
+  await input.fill("第二组草稿");
+  await first.click();
+  await expect(first).toHaveAttribute("aria-current", "page");
+  await expect(progress).toContainText("Claude Sonnet");
+  expect(await timer.innerText()).not.toBe("00:00");
+  await expect(input).toHaveValue("");
+  await input.fill("第一组草稿");
+  await second.click();
+  await expect(input).toHaveValue("第二组草稿");
+  await first.click();
+  await expect(input).toHaveValue("第一组草稿");
+  await stop.click();
+  await expect(first).toContainText("已停止");
+  await expect(timer).toHaveCount(0);
+  await expect(second).toContainText("运行中");
+  await second.click();
+  await expect(progress).toContainText("Claude Haiku");
+  await expect(input).toHaveValue("第二组草稿");
+  await expect(stop).toBeEnabled();
+  await stop.click();
+  await expect(second).toContainText("已停止");
+});
+
+test("mobile progress follows the active runtime without restarting the turn clock", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  // Simulate a long turn and a delegated job without waiting an hour or
+  // depending on how quickly the fixture executes a real delegation.
+  await page.route("**/api/labflow/*/messages", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: {
+        ...(await response.json()),
+        elapsed_ms: 3723000,
+        active_model: "",
+        active_effort: "",
+      },
+    });
+  });
+  const longModel = "local/" + "custom".repeat(16);
+  let delegated = false;
+  await page.route("**/api/labflow/*/chats/*?progress=1", async (route) => {
+    const response = await route.fetch();
+    const row = await response.json();
+    await route.fulfill({
+      response,
+      json: delegated
+        ? {
+            ...row,
+            active_role: "executor",
+            active_model: longModel,
+            active_effort: "xhigh",
+            stage: "正在运行实验",
+          }
+        : { ...row, active_model: "", active_effort: "" },
+    });
+  });
+  await page.goto("/#labflow");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  await input.fill("请等待，检查模型切换");
+  await input.press("Enter");
+  const progress = page.getByRole("status", { name: "本轮状态" });
+  await expect(progress).toContainText("运行时默认");
+  delegated = true;
+  await expect(progress).toContainText("Executor");
+  await expect(progress).toContainText("正在运行实验");
+  await expect(progress).toContainText(longModel);
+  await expect(progress).toContainText("推理强度 极高");
+  const timer = page.getByRole("timer", { name: "本轮耗时" });
+  await expect(timer).toHaveText(/^1:02:\d\d$/);
+  await expect(timer).toBeInViewport({ ratio: 1 });
+  await expect(progress).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "停止本轮" }).click();
+  await expect(timer).toHaveCount(0);
+});
+
+test("LabFlow switches workspaces without routing turns to the graph", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const graph: string[] = [];
+  page.on("request", (r) => {
+    if (/\/api\/(chat|conversations)/.test(r.url())) graph.push(r.url());
+  });
+  await page.goto("/#labflow");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  await expect(input).toBeVisible();
+  await page.screenshot({ path: "test-results/labflow.png" });
+  await page.getByRole("button", { name: /Planner 运行时/ }).click();
+  await page.screenshot({ path: "test-results/labflow-picker.png" });
+  await page.getByRole("button", { name: /Codex 本机配置/ }).click();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /Executor 运行时/ }).click();
+  await page.getByRole("button", { name: /Claude Code · API/ }).click();
+  await page.keyboard.press("Escape");
+  await input.fill("讨论研究方向");
+  await input.press("Enter");
+  await expect(page.getByText(/Codex 已回复/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(/Codex 已回复/)).toBeVisible();
+  await page.getByRole("button", { name: /Executor 运行时/ }).click();
+  await page.getByRole("button", { name: /Codex 文件/ }).click();
+  await page.keyboard.press("Escape");
+  await input.fill("继续讨论");
+  await input.press("Enter");
+  await expect(page.getByText(/已续接/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "交换角色" })).toBeDisabled();
+  await page.getByRole("button", { name: "新建对话" }).click();
+  await page.getByRole("button", { name: /Planner 运行时/ }).click();
+  await page.getByRole("button", { name: /Claude Code · API/ }).click();
+  await page.keyboard.press("Escape");
+  await input.fill("运行示例");
+  await input.press("Enter");
+  await expect(page.locator("article").getByText(/运行编号/)).toBeVisible();
+  await page.getByRole("button", { name: "运行记录", exact: true }).click();
+  await page
+    .getByRole("button", { name: /离线示例/ })
+    .first()
+    .click();
+  await expect(page.getByText("result.csv", { exact: true })).toBeVisible();
+  await expect(page.getByText("已核对样例计数")).toBeVisible();
+  await page.screenshot({ path: "test-results/labflow-log.png" });
+  await page.getByRole("button", { name: "关闭记录", exact: true }).click();
+  await input.fill("请等待");
+  await input.press("Enter");
+  await page.getByRole("button", { name: "停止本轮" }).click();
+  await expect(page.getByText(/已停止本轮/)).toBeVisible();
+  await page.getByRole("button", { name: "离线实验示例" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "离线实验结果" }),
+  ).toContainText("75%");
+  await page.getByRole("button", { name: "关闭示例" }).click();
+  await input.fill("未发送的独立草稿");
+  expect(graph).toEqual([]);
+  await page.getByRole("link", { name: "对话图谱" }).click();
+  await expect(page.locator(".react-flow__node").first()).toBeVisible();
+  await page.getByRole("link", { name: "LabFlow" }).click();
+  await expect(input).toBeVisible();
+  await expect(input).toHaveValue("未发送的独立草稿");
+  expect(errors).toEqual([]);
+});
+
+test("compact LabFlow swaps runtimes with their models without sending the draft", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 850, height: 660 });
+  const turns: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().endsWith("/messages")) turns.push(r.url());
+  });
+  await page.goto("/#labflow");
+  await page.getByRole("button", { name: /设计对照实验/ }).click();
+  const draft = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  await expect(draft).toHaveValue(/对照实验/);
+  const text = await draft.inputValue();
+
+  async function checkModel(
+    role: string,
+    runtime: string,
+    value: string,
+    editing = false,
+  ) {
+    const button = page.getByRole("button", {
+      name: `${role} 运行时 ${runtime}`,
+      exact: true,
+    });
+    await expect(button).toBeInViewport({ ratio: 1 });
+    await button.click();
+    const picker = page.getByRole("dialog", { name: "选择 " + role });
+    await expect(picker).toBeInViewport({ ratio: 1 });
+    const model = picker.getByRole("combobox", { name: "模型", exact: true });
+    if (editing) await model.selectOption({ label: "自定义模型 ID…" });
+    const field = picker.getByRole("textbox", { name: "自定义模型 ID" });
+    if (editing) await field.fill(value);
+    await expect(field).toHaveValue(value);
+    await page.keyboard.press("Escape");
+  }
+
+  await checkModel("Planner", "Claude Code", "claude-test", true);
+  await checkModel("Executor", "Codex", "codex-test", true);
+  await page.getByRole("button", { name: "交换角色" }).click();
+  await checkModel("Planner", "Codex", "codex-test");
+  await checkModel("Executor", "Claude Code", "claude-test");
+  await expect(draft).toHaveValue(text);
+  expect(turns).toEqual([]);
+});
+
+test("model-specific effort follows the runtime and stays fixed for a saved Planner", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.goto("/#labflow");
+  const picker = page.getByRole("dialog", { name: /选择 (Planner|Executor)/ });
+  const model = picker.getByRole("combobox", { name: "模型", exact: true });
+  const effort = picker.getByRole("combobox", { name: "推理强度" });
+  const planner = page.getByRole("button", { name: /Planner 运行时/ });
+  const executor = page.getByRole("button", { name: /Executor 运行时/ });
+  await planner.click();
+  await picker.getByRole("button", { name: /Gemini/ }).click();
+  await expect(picker).toBeInViewport({ ratio: 1 });
+  await expect(model).toHaveValue("");
+  await expect(effort).toHaveValue("");
+  await model.selectOption("gemini-4-hydrogen");
+  await effort.selectOption("xhigh");
+  await model.selectOption("gemini-4-carbon");
+  await expect(effort).toHaveValue("");
+  await expect(effort.locator('option[value="xhigh"]')).toHaveCount(0);
+  await effort.selectOption("high");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "交换角色" }).click();
+  await page.reload();
+  await executor.click();
+  await expect(model).toHaveValue("gemini-4-carbon");
+  await expect(effort).toHaveValue("high");
+  await picker.getByRole("button", { name: /Codex/ }).click();
+  await expect(model).toHaveValue("");
+  await expect(effort).toHaveValue("");
+  expect(await model.locator("option").count()).toBeGreaterThan(2);
+  await page.keyboard.press("Escape");
+
+  await planner.click();
+  await picker.getByRole("button", { name: /Gemini/ }).click();
+  await model.selectOption("gemini-4-hydrogen");
+  await effort.selectOption("high");
+  await page.keyboard.press("Escape");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  await input.fill("只讨论模型设置");
+  const sending = page.waitForRequest((r) => r.url().endsWith("/messages"));
+  await input.press("Enter");
+  expect((await sending).postDataJSON()).toMatchObject({
+    planner_model: "gemini-4-hydrogen",
+    planner_effort: "high",
+    executor_model: "",
+    executor_effort: "",
+  });
+  await expect(page.getByText(/Claude 已回复/)).toBeVisible();
+  await page.reload();
+  await expect(page.getByText(/Claude 已回复/)).toBeVisible();
+  await planner.click();
+  await expect(model).toHaveValue("gemini-4-hydrogen");
+  await expect(effort).toHaveValue("high");
+  await expect(model).toBeDisabled();
+  await expect(effort).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await executor.click();
+  await expect(model).toBeEnabled();
+  await expect(effort).toBeEnabled();
+});
+
+test("LabFlow remembers the display character independently of the draft and runtimes", async ({
+  page,
+}) => {
+  const turns: string[] = [];
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname.endsWith("/messages")) turns.push(r.url());
+  });
+  await page.goto("/#labflow");
+  const chooser = page.getByRole("button", {
+    name: "切换展示角色",
+    exact: true,
+  });
+  const gallery = page.getByRole("dialog", { name: "选择展示角色" });
+  async function expectPortrait(name: string, member?: string) {
+    await expect(gallery).toBeHidden();
+    await expect(chooser).toContainText(name);
+    if (member) await expect(chooser).toContainText(`Labmem ${member}`);
+    else await expect(chooser).not.toContainText(/Labmem/i);
+    if (name !== "AMADEUS") await expect(chooser).not.toContainText(/AMADEUS/i);
+    const portrait = page
+      .getByAltText(name, { exact: true })
+      .filter({ visible: true });
+    await expect(portrait).toBeVisible();
+    await expect(portrait).toHaveJSProperty("complete", true);
+    await expect(portrait).not.toHaveJSProperty("naturalWidth", 0);
+    return portrait.getAttribute("src");
+  }
+
+  const amadeus = await expectPortrait("AMADEUS");
+  const draft = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  await draft.fill("还没写完的研究假设");
+  await page.getByRole("button", { name: "交换角色" }).click();
+  await page.getByAltText("AMADEUS").click();
+  const images = gallery.locator("img");
+  await expect(images).toHaveCount(14);
+  await images.evaluateAll((items) =>
+    Promise.all(items.map((img) => (img as HTMLImageElement).decode())),
+  );
+  const option = (name: string) =>
+    gallery.getByRole("button", { name, exact: true });
+  await expect(option("AMADEUS")).toHaveAttribute("aria-pressed", "true");
+  await option("Labmem 004 牧濑红莉栖").click();
+  expect(await expectPortrait("牧濑红莉栖", "004")).not.toBe(amadeus);
+  await chooser.click();
+  await option("Labmem 001 冈部伦太郎").click();
+  const okabe = await expectPortrait("冈部伦太郎", "001");
+  await chooser.click();
+  await option("Labmem 001 凤凰院凶真").click();
+  const kyouma = await expectPortrait("凤凰院凶真", "001");
+  expect(kyouma).not.toBe(okabe);
+  await expect(draft).toHaveValue("还没写完的研究假设");
+  await expect(
+    page.getByRole("button", { name: "Planner 运行时 Codex" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "Executor 运行时 Claude Code" }),
+  ).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  expect(await expectPortrait("凤凰院凶真", "001")).toBe(kyouma);
+  await chooser.click();
+  await expect(gallery).toBeInViewport();
+  await expect(option("Labmem 001 凤凰院凶真")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await option("金属乌帕").click();
+  await expectPortrait("金属乌帕");
+  await chooser.click();
+  await expect(gallery).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expectPortrait("金属乌帕");
+  await chooser.click();
+  await gallery.getByRole("button", { name: "原版曲面" }).click();
+  await page.reload();
+  await expect(chooser).toContainText("原版曲面");
+  await chooser.click();
+  await option("Labmem 011 阿万音由季").click();
+  await expectPortrait("阿万音由季", "011");
+  expect(turns).toEqual([]);
+});
+
+test("mobile LabFlow keeps the composer and both role controls on screen", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/#labflow");
+  await expect(page.getByText("今天想研究什么？")).toBeVisible();
+  await page.screenshot({ path: "test-results/labflow-mobile.png" });
+  const settings = page.getByRole("dialog", { name: "工作流设置" });
+  await page.getByRole("button", { name: "设置轮数和时限" }).click();
+  await expect(settings).toBeInViewport({ ratio: 1 });
+  await expect(
+    settings.getByRole("spinbutton", { name: "沟通轮数" }),
+  ).toHaveAccessibleDescription(/等待答复也计时.*对话次数无关/);
+  const native = settings.getByRole("checkbox", { name: "Codex 原生问答" });
+  await expect(native).toHaveAccessibleDescription(/带选项的问题.*写进报告/);
+  await native.uncheck();
+  await expect(native).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "交换角色" }).click();
+  await expect(
+    page.getByRole("button", { name: "Planner 运行时 Codex" }),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "设置轮数和时限" }).click();
+  await expect(
+    page.getByRole("dialog", { name: "工作流设置" }),
+  ).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "打开导航" }).click();
+  await page.getByRole("link", { name: "对话图谱" }).click();
+  await page.getByRole("button", { name: "打开会话导航" }).click();
+  await page.getByRole("link", { name: "LabFlow" }).click();
+  await expect(page.getByRole("button", { name: "发送消息" })).toBeInViewport();
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth),
+  ).toBeLessThanOrEqual(390);
+});
+
+test("a failed follow-up keeps the chat and can be edited without auto-retrying", async ({
+  page,
+}) => {
+  await page.goto("/#labflow");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  await input.fill("第一次讨论");
+  await input.press("Enter");
+  const answer = page.locator("article.lf-agent");
+  await expect(answer).toContainText("第一次讨论");
+  await input.fill("模拟限流");
+  await input.press("Enter");
+  await expect(page.locator(".lf-user small")).toContainText("限流");
+  await expect(page.locator("body")).not.toContainText(
+    "offline-only-sensitive",
+  );
+  await page.getByRole("button", { name: "放回输入框" }).click();
+  await expect(input).toHaveValue("模拟限流");
+  await expect(answer).toHaveCount(1);
+  await input.fill("修改后的追问");
+  await input.press("Enter");
+  await expect(answer.last()).toContainText("已续接");
+  await expect(answer.last()).toContainText("修改后的追问");
+});

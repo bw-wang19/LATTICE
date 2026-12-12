@@ -984,3 +984,32 @@ a svg {
     transition: none !important;
   }
 }
+
+.workspace-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  background: #0c1116;
+  border-radius: 10px;
+  margin-bottom: 16px;
+}
+.sidebar .brand { margin-bottom: 23px; }
+.workspace-switch a {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: #99a6b3;
+  height: 31px;
+  font-size: 12px;
+  font-weight: 550;
+  border-radius: 7px;
+  transition: background .15s, color .15s;
+}
+.workspace-switch a:hover { color: #e0eae6; }
+.workspace-switch a[aria-current] {
+  background: #20302e;
+  color: var(--accent);
+}
