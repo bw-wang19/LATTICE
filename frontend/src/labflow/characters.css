@@ -313,3 +313,108 @@
     min-height: 0;
   }
 }
+
+/* Clip the two ends of the selected illustration to the margins outside
+   the 860px reading column. The sidebar is independent of this container. */
+.lf-main:has(> .lf-chat-backdrop) {
+  position: relative;
+  isolation: isolate;
+}
+.lf-chat-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  user-select: none;
+  overflow: hidden;
+  container: chat-art / inline-size;
+  --gutter: calc(50cqw - 430px);
+}
+.lf-chat-backdrop > * {
+  position: absolute;
+  display: none;
+}
+@container chat-art (min-width: 1020px) {
+  .lf-chat-backdrop > * {
+    display: block;
+  }
+  .lf-chat-wave {
+    bottom: 5dvh;
+    left: 0;
+    width: min(var(--gutter), 38dvh, 380px);
+    aspect-ratio: 0.64;
+    object-fit: cover;
+    object-position: 87%;
+    opacity: 0.3;
+    mask-image:
+      linear-gradient(90deg, #000 12%, transparent),
+      linear-gradient(transparent 10%, #000 32% 56%, transparent 76%);
+    mask-composite: intersect;
+  }
+  .lf-chat-portrait {
+    top: calc(65px + 3dvh);
+    right: 0;
+    width: min(var(--gutter), 39dvh, 360px);
+    text-align: center;
+    color: var(--ink);
+  }
+  .lf-chat-portrait img {
+    width: 100%;
+    display: block;
+    aspect-ratio: 0.74;
+    object-fit: cover;
+    object-position: 12%;
+    opacity: 0.41;
+    mask-image:
+      linear-gradient(90deg, transparent, #000 28%),
+      linear-gradient(transparent, #000 11% 52%, transparent 98%);
+    mask-composite: intersect;
+  }
+  /* These source images have a wider face crop than the Labmem set. */
+  .lf-chat-backdrop:is([data-artwork="amadeus"], [data-artwork="makise"])
+    .lf-chat-portrait
+    img {
+    object-position: 5%;
+  }
+  .lf-chat-backdrop[data-artwork="upa"] .lf-chat-portrait img {
+    aspect-ratio: 1.12;
+    object-position: 7%;
+    opacity: 0.32;
+  }
+  .lf-chat-portrait span {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: center;
+    gap: 6px 12px;
+    margin: -3% 5% 0;
+    opacity: 0.66;
+    font-size: clamp(10px, 0.8cqw, 13px);
+  }
+  .lf-chat-portrait small {
+    font:
+      0.92em ui-monospace,
+      monospace;
+    letter-spacing: 0.06em;
+  }
+  .lf-chat-portrait b {
+    font-weight: 500;
+    letter-spacing: 0.16em;
+  }
+  .lf-chat-backdrop[data-artwork="amadeus"] .lf-chat-portrait b {
+    font-family: ui-monospace, monospace;
+    letter-spacing: 0.3em;
+  }
+  .lf-chat-meter {
+    right: min(44px, var(--gutter) * 0.09);
+    bottom: clamp(26px, 6dvh, 68px);
+    width: min(var(--gutter) * 0.82, 148px);
+    opacity: 0.53;
+  }
+}
+/* Compact layouts use edge-to-edge text even when navigation is closed. */
+@media (max-width: 1080px), (max-height: 400px) {
+  .lf-chat-backdrop {
+    display: none;
+  }
+}

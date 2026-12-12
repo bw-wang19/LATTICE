@@ -12,14 +12,22 @@ _LIMIT = 4 * 1024 * 1024
 async def listen(control: Path, progress):
     clients = set()
 
+    def publish(data):
+        if "text" in data:
+            progress("worker", data["text"])
+        elif "usage" in data:
+            progress("worker_usage", data["usage"])
+        else:
+            return False
+        return True
+
     async def handle(reader, writer):
         job = asyncio.current_task()
         clients.add(job)
         try:
             while line := await reader.readline():
                 event = json.loads(line)
-                if "text" in event:
-                    progress("worker", event["text"])
+                if publish(event):
                     continue
                 if "ask" in event:
                     # A closed MCP connection invalidates an unanswered request.
@@ -40,9 +48,8 @@ async def listen(control: Path, progress):
                                     if not message:
                                         return
                                     data = json.loads(message)
-                                    if "text" not in data:
+                                    if not publish(data):
                                         return
-                                    progress("worker", data["text"])
                             finally:
                                 incoming.cancel()
                                 await asyncio.gather(incoming, return_exceptions=True)
@@ -74,7 +81,8 @@ async def listen(control: Path, progress):
 class BridgeChannel:
     """Send only public text. A broken connection can never grant permission."""
 
-    def __init__(self, control: Path, permission: str):
+    def __init__(self, control: Path, permission: str, executor: str = "codex"):
+        self.engine = "codex" if executor == "codex" else "claude"
         self.socket = control / "web.sock"
         self.ask = permission == "ask"
         self.denied = False
@@ -89,6 +97,13 @@ class BridgeChannel:
 
     def _send(self, event):
         self.writer.write((json.dumps(event, ensure_ascii=False) + "\n").encode())
+
+    def usage(self, run_id: str, model: str, raw: dict):
+        from .usage import normalize_usage
+
+        if self.writer and not self.writer.is_closing():
+            totals = normalize_usage(raw, self.engine) or {}
+            self._send({"usage": dict(run_id=run_id, model=model, **totals)})
 
     def output(self, chunk):
         if not self.writer or self.writer.is_closing() or not chunk or not self.remaining:

@@ -24,6 +24,7 @@ class Dialogue:
         executor: str = "codex",
         effort: str | None = None,
         on_output: Callable[[str], None] | None = None,
+        on_usage: Callable[[str, str, dict], None] | None = None,
     ):
         self.journal = journal
         self.command = command
@@ -31,6 +32,7 @@ class Dialogue:
         self.model = model
         self.effort = effort
         self.on_output = on_output
+        self.on_usage = on_usage
         self.seconds = seconds
         self.rounds = rounds
         self.native = transport == "app-server"
@@ -61,6 +63,7 @@ class Dialogue:
                 on_question=self._ask if self.native else None,
                 round_number=self.number,
                 on_output=self.on_output,
+                on_usage=self.on_usage,
             )
         )
         return await self._receive()

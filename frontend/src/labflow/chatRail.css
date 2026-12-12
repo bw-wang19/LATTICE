@@ -1,0 +1,121 @@
+.lf-content:not(.fresh) {
+  position: relative;
+}
+.lf-rail {
+  position: absolute;
+  top: 0;
+  left: clamp(6px, 1.25%, 22px);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  width: 34px;
+  pointer-events: none;
+}
+.lf-rail-list {
+  pointer-events: auto;
+  position: relative;
+  max-height: min(440px, 90%);
+  width: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+  overscroll-behavior: contain;
+}
+.lf-rail [data-role="user"] {
+  --mark: #accfff;
+}
+.lf-rail [data-role="assistant"] {
+  --mark: #86e8c4;
+}
+.lf-rail [data-role="executor"] {
+  --mark: #c4a6ff;
+}
+.lf .lf-rail-list button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 18px;
+  border: none;
+  padding: 0 2px;
+  background: transparent;
+  cursor: pointer;
+}
+.lf-rail-list button::after {
+  content: "";
+  border-radius: 2px;
+  height: 2px;
+  width: 28%;
+  background: var(--mark);
+  opacity: 0.54;
+  transition:
+    width 120ms ease,
+    opacity 120ms ease;
+}
+.lf-rail-list button[data-role="user"]::after {
+  width: 48%;
+  opacity: 0.78;
+}
+.lf-rail-list button:has(+ button:hover)::after,
+.lf-rail-list button:hover + button::after {
+  width: 65%;
+  opacity: 0.88;
+}
+.lf-rail-list button[aria-current]::after,
+.lf-rail-list button:focus-visible::after,
+.lf-rail-list button:hover::after {
+  width: 100%;
+  height: 3px;
+  opacity: 1;
+}
+.lf-rail-tip {
+  position: absolute;
+  left: calc(100% + 9px);
+  transform: translateY(-50%);
+  width: min(305px, calc(100vw - 70px));
+  padding: 11px 14px;
+  border: 1px solid #3b4953;
+  border-radius: 12px;
+  background: #192229;
+  color: #c6d3df;
+  box-shadow: 0 7px 24px #0006;
+  line-height: 1.55;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.lf-rail-tip b {
+  color: var(--mark);
+  font-size: 12px;
+}
+.lf-rail-tip strong {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #f1f5f8;
+  margin-block: 3px;
+}
+.lf-rail-tip span {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+@media (max-width: 1080px) {
+  .lf-rail {
+    left: 2px;
+    width: 23px;
+  }
+}
+@media (max-width: 730px) {
+  .lf-rail ~ .lf-messages > .lf-column {
+    width: calc(100% - 45px);
+    margin-left: 30px;
+  }
+  .lf .lf-rail-list button {
+    height: 24px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .lf-rail-list button::after {
+    transition: none;
+  }
+}

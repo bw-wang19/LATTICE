@@ -733,3 +733,69 @@ def test_steering_ack_and_fallback_are_mutually_exclusive(client, projects, monk
     ]
     assert history[2]["guidance"]
     assert guide("已经结束") == 409
+
+
+def test_turn_usage_replaces_stream_snapshots_and_accumulates_distinct_calls(
+    client, projects, monkeypatch
+):
+    async def runtime(args, project, text, session, progress):
+        if not session:
+            progress("model", "alpha")
+            progress("usage", dict(model="alpha", tokens=8))
+            progress("usage", dict(model="alpha", tokens=20, input=15, output=5))
+            progress("worker_usage", dict(model="gamma", run_id="a"))
+            for _ in range(2):
+                progress("worker_usage", dict(model="gamma", run_id="a", tokens=30))
+            progress("worker_usage", dict(model="gamma", run_id="b", tokens=4))
+        else:
+            progress("usage", dict(model="beta", tokens=40))
+        return "test", "done"
+
+    monkeypatch.setattr(web, "run_turn", runtime)
+    project = projects[0]
+    key = send(client, project).json()["id"]
+    first = chat(client, project, key)
+    question = first["messages"][0]
+    assert question["started"] == first["started"]
+    assert question["started"].endswith("+00:00")
+    assert (
+        question["usage"]
+        == first["totals"]
+        == {
+            "planner": [dict(model="alpha", tokens=20, input=15, output=5)],
+            "executor": [dict(model="gamma", tokens=34)],
+        }
+    )
+    assert send(client, project, chat_id=key, text="next").is_success
+    second = chat(client, project, key)
+    assert second["messages"][0] == question
+    assert second["messages"][2]["usage"] == {
+        "planner": [dict(model="beta", tokens=40)],
+        "executor": [],
+    }
+    assert second["totals"]["planner"] == [
+        dict(model="alpha", tokens=20, input=15, output=5),
+        dict(model="beta", tokens=40),
+    ]
+    assert second["totals"]["executor"] == first["totals"]["executor"]
+    listing = client.get(endpoint(project) + "/workspace").json()
+    assert listing["chats"][0]["totals"] == second["totals"]
+    other = send(client, project).json()["id"]
+    assert chat(client, project, other)["totals"] == first["totals"]
+
+
+def test_old_turns_have_no_invented_usage_or_times():
+    from labflow.chat_usage import TurnUsage, restore_usage
+
+    row = dict(messages=[dict(role="user"), dict(role="user")], started="latest")
+    restore_usage(row)
+    assert "started" not in row["messages"][0]
+    assert row["messages"][1]["started"] == "latest"
+    usage = TurnUsage(row, {"planner": "a", "executor": "b"})
+    usage.update("usage", dict(tokens=12))
+    usage.update("worker_usage", dict(run_id="first", tokens=34))
+    usage.update("worker_usage", dict(run_id="retry", tokens=None))
+    assert row["usage"]["executor"] == [dict(model="b", tokens=34, partial=True)]
+    for role in ("planner", "executor"):
+        assert row["totals"][role][0]["partial"] is True
+        assert row["totals"][role][0]["tokens"] is None

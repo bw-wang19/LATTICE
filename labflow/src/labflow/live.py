@@ -15,6 +15,8 @@ FIELDS = (
     "active_effort",
     "approval",
     "guidance",
+    "usage",
+    "totals",
     "output",
 )
 

@@ -33,13 +33,19 @@ import {
   WorkspaceSwitch,
   FlowMark,
 } from "../WorkspaceSwitch";
-import { CharacterPicker, initialArtwork } from "./CharacterPicker";
+import { ChatRail } from "./ChatRail";
+import {
+  ChatBackdrop,
+  CharacterPicker,
+  initialArtwork,
+} from "./CharacterPicker";
 import meter from "./portraits/meter.webp";
 import { RoleMark } from "./RoleMark";
 import { Popover } from "./Popover";
 import { Records, date } from "./Records";
 import { RuntimePicker } from "./RuntimePicker";
 import { TurnStatus } from "./TurnStatus";
+import { ChatUsage, TurnUsage } from "./Usage";
 import { ApprovalRequest, permissionLabel, Permissions } from "./Permissions";
 import { followProgress } from "./progress";
 import {
@@ -361,6 +367,7 @@ function Workspace({
     chat?.stage,
     chat?.preview,
     chat?.output,
+    chat?.usage,
     chat?.guidance,
     chat?.approval,
     pending,
@@ -478,14 +485,33 @@ function Workspace({
   function message(m: TurnOutput, i: number, live = false) {
     if (m.role === "user") {
       const guidance = live || m.guidance;
+      if (!guidance) turn++;
+      const latest = turn === turns;
+      // Older chats only have a timestamp for the most recent turn.
+      const started = m.started ?? (latest ? chat?.started : undefined);
+      const when = started && date(started);
+      const usage = (latest && active ? chat?.usage : undefined) ?? m.usage;
       return (
-        <div className={"lf-user" + (guidance ? " lf-guidance" : "")} key={i}>
+        <div
+          className={"lf-user" + (guidance ? " lf-guidance" : "")}
+          key={i}
+          data-role="user"
+        >
           <div className="lf-turn-label">
             {guidance ? (
               "YOU · 追加引导"
             ) : (
               <>
-                <span>{String(++turn).padStart(2, "0")}</span>YOU
+                <span className="lf-turn-number">
+                  {String(turn).padStart(2, "0")}
+                </span>
+                YOU
+                {when && (
+                  <time className="lf-turn-time" dateTime={started}>
+                    {when} 北京时间
+                  </time>
+                )}
+                <TurnUsage usage={usage} profiles={meta.profiles} />
               </>
             )}
           </div>
@@ -629,6 +655,7 @@ function Workspace({
                           ? "出错"
                           : date(row.updated)}
                 </small>
+                <ChatUsage totals={row.totals} />
               </span>
               {row.id === chat?.id && <span className="active-dot" />}
             </button>
@@ -664,6 +691,7 @@ function Workspace({
         </div>
       </aside>
       <main className="lf-main">
+        {!noHistory && artwork && <ChatBackdrop artwork={artwork} />}
         <header className="lf-head">
           <button
             className="lf-icon lf-mobile-menu"
@@ -721,6 +749,16 @@ function Workspace({
           </button>
         </header>
         <div className={"lf-content" + (noHistory ? " fresh" : "")}>
+          {!loading && chat && (
+            <ChatRail
+              key={chat.id}
+              chat={chat}
+              container={messages}
+              onJump={() => {
+                sticky.current = false;
+              }}
+            />
+          )}
           {loading ? (
             <div className="lf-wait">
               <LoaderCircle className="lf-spin" size={18} />

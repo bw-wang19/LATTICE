@@ -26,6 +26,7 @@ from starlette.staticfiles import StaticFiles
 
 from . import sample
 from .catalog import display_defaults, validate_effort
+from .chat_usage import TurnUsage, restore_usage
 from .cli import offline
 from .live import Guidance, Transcript, events, snapshot
 from .network import ProxyError
@@ -139,6 +140,7 @@ class Workspace:
         row["config"].setdefault("permission", "auto")
         row["config"].setdefault("planner_effort", "")
         row["config"].setdefault("executor_effort", "")
+        restore_usage(row)
         if row["state"] == "running":
             row.update(state="error", error="上次网页服务已中断，请先核查运行记录。")
         return row
@@ -152,12 +154,16 @@ class Workspace:
             saved = self.summaries.get(f.stem)
             if not saved or saved[0] != modified:
                 row = self.get(f.stem)
-                summary = {k: row[k] for k in ("id", "title", "updated", "state", "config")}
+                summary = {
+                    k: row[k] for k in ("id", "title", "updated", "state", "config", "totals")
+                }
                 self.summaries[f.stem] = (modified, summary)
             turn = self.active.get(f.stem)
             rows.append(
                 dict(
-                    self.summaries[f.stem][1], pending_approval=bool(turn and turn.row["approval"])
+                    self.summaries[f.stem][1],
+                    pending_approval=bool(turn and turn.row["approval"]),
+                    totals=turn.row["totals"] if turn else self.summaries[f.stem][1]["totals"],
                 )
             )
         return rows
@@ -217,18 +223,20 @@ class Workspace:
             output=[],
             guidance=[],
         )
-        row["messages"].append(dict(role="user", text=msg.text))
-        self.save(row)
-        self.active[row["id"]] = ActiveTurn(
-            row, asyncio.create_task(self._respond(msg, row, defaults)), start, Guidance(row)
-        )
-        return public(row)
-
-    async def _respond(self, msg: Message, row: dict, defaults: dict):
+        row["messages"].append(dict(role="user", text=msg.text, started=row["started"]))
         models = {
             "planner": row["active_model"],
             "executor": msg.executor_model or defaults["executor"][0],
         }
+        usage = TurnUsage(row, models)
+        self.save(row)
+        self.active[row["id"]] = ActiveTurn(
+            row, asyncio.create_task(self._respond(msg, row, defaults, usage)), start, Guidance(row)
+        )
+        return public(row)
+
+    async def _respond(self, msg: Message, row: dict, defaults: dict, usage: TurnUsage):
+        models = usage.models
         efforts = {
             "planner": row["active_effort"],
             "executor": msg.executor_effort or defaults["executor"][1],
@@ -239,6 +247,9 @@ class Workspace:
         answer = None
 
         def progress(kind, value):
+            if kind in {"usage", "worker_usage"}:
+                usage.update(kind, value)
+                return
             if kind == "approval":
                 return turn.request(value)
             if kind == "resolved":
@@ -251,6 +262,7 @@ class Workspace:
             stage = "正在思考"
             if kind == "model":
                 models["planner"] = value
+                usage.refresh()
                 if row["active_role"] == "planner":
                     row["active_model"] = value
                 return
@@ -316,6 +328,7 @@ class Workspace:
                 turn.decision.cancel()
             queued = row["guidance"]
             row.update(updated=now(), stage="", preview="", approval=None, guidance=[])
+            row["messages"][-1]["usage"] = row.pop("usage")
             if row["state"] != "idle":
                 row["messages"][-1]["error"] = row["error"]
             runtimes = profiles()

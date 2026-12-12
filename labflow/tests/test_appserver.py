@@ -34,7 +34,8 @@ if resume:
 assert params["approvalPolicy"] == "never" and params["sandbox"] == "workspace-write"
 assert params["cwd"] == os.getcwd()
 assert params["config"]["features.default_mode_request_user_input"]
-send(id=opening["id"], result={"thread":{"id":thread}, "sandbox":{"type":"workspaceWrite"}})
+send(id=opening["id"], result={"thread":{"id":thread}, "sandbox":{"type":"workspaceWrite"},
+                               "model":"resolved" if resume else None})
 turn = read("turn/start")
 if resume:
     assert turn["params"]["effort"] == "high"
@@ -114,8 +115,15 @@ if mode in ("ask", "late", "refused"):
         send(id=msg["id"], error={"code":-1, "message":"private details"})
     else:
         send(id=msg["id"], result={"turnId":"active"})
-send(method="thread/tokenUsage/updated",
-     params=dict(scope, tokenUsage={"total":{"inputTokens":10, "private":9000}}))
+if mode == "usage":
+    for total, last in [(420, 20), (450,30), (450,30)]:
+        send(method="thread/tokenUsage/updated", params=dict(scope, tokenUsage={
+            "total":{"inputTokens":total,"outputTokens":total//10},
+            "last":{"inputTokens":last,"outputTokens":last//10},
+        }))
+else:
+    send(method="thread/tokenUsage/updated",
+         params=dict(scope, tokenUsage={"total":{"inputTokens":10, "private":9000}}))
 text = "[]" if mode == "bad" else json.dumps({"mode":mode})
 send(method="item/completed", params=dict(scope, item={"type":"agentMessage", "text":text}))
 send(method="item/completed", params=dict(scope, item={"type":"agentMessage", "text":"other", "delivery":"async"}))
@@ -168,6 +176,15 @@ def test_both_question_protocols(options):
     }
     assert json.loads((options["folder"] / "report.json").read_text()) == result["report"]
     assert json.loads((options["folder"] / "schema.json").read_text()) == options["schema"]
+
+
+def test_worker_usage_aggregates_each_request_once(options, monkeypatch):
+    monkeypatch.setenv("MOCK_RESUME", "1")
+    result = asyncio.run(
+        run_appserver(**options, thread_id=THREAD, model="chosen", effort="high", prompt="usage")
+    )
+    assert result["model"] == "resolved"
+    assert result["usage"] == {"input_tokens": 50, "output_tokens": 5}
 
 
 def test_resume_and_decline_other_requests(options, monkeypatch):

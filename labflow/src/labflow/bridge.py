@@ -73,7 +73,7 @@ def serve(
 
     if permission == "ask" and not control:
         raise ValueError("每次确认模式需要网页授权通道。")
-    channel = BridgeChannel(control, permission) if control else None
+    channel = BridgeChannel(control, permission, executor) if control else None
     session = Dialogue(
         journal,
         command,
@@ -84,6 +84,7 @@ def serve(
         executor=executor,
         effort=effort,
         on_output=channel.output if channel else None,
+        on_usage=channel.usage if channel else None,
     )
 
     def stopping():
@@ -152,6 +153,7 @@ def serve(
                 model=model,
                 effort=effort,
                 on_output=channel.output if channel else None,
+                on_usage=channel.usage if channel else None,
                 on_question=no_followup if transport == "app-server" else None,
             )
         else:

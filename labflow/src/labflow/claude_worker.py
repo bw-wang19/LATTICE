@@ -8,7 +8,9 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
+from .catalog import safe_model
 from .codex import _read_lines, _stop, _uuid
+from .usage import counts
 from .worker_stream import WorkerStream
 
 _LIMITS = (
@@ -114,8 +116,9 @@ async def _result(
     thread_id: str | None,
     on_thread: Callable[[str], None] | None,
     stream: WorkerStream | None = None,
-) -> tuple[str, dict]:
+) -> tuple[str, dict, str]:
     session, result = None, None
+    native_model = ""
     messages = _ClaudeMessages(stream) if stream else None
     async for line in _read_lines(process.stdout):
         try:
@@ -125,15 +128,20 @@ async def _result(
         if not isinstance(event, dict):
             continue
         kind = event.get("type")
-        if messages and kind in ("stream_event", "assistant"):
+        if kind in ("stream_event", "assistant"):
             expected = session or thread_id
             if event.get("session_id", expected) == expected:
-                messages.event(event)
+                if messages:
+                    messages.event(event)
+                message = event.get("message")
+                if isinstance(message, dict) and not event.get("parent_tool_use_id"):
+                    native_model = safe_model(message.get("model")) or native_model
             continue
         if kind == "result":
             result = event
         elif kind != "system" or event.get("subtype") != "init":
             continue
+        native_model = safe_model(event.get("model")) or native_model
         # Publish the ID on init so even a cancelled turn can be resumed.
         if event.get("session_id") is not None:
             current = _uuid(event["session_id"])
@@ -155,7 +163,7 @@ async def _result(
         )
     if not result or not session:
         raise RuntimeError("Claude Code 未返回包含会话 UUID 的 JSON 结果。")
-    return session, result
+    return session, result, native_model
 
 
 async def run_claude(
@@ -238,7 +246,7 @@ async def run_claude(
         ) from None
 
     try:
-        session, event = await asyncio.wait_for(
+        session, event, native_model = await asyncio.wait_for(
             _result(process, thread_id, on_thread, stream), timeout
         )
     except BaseException as exc:
@@ -269,6 +277,10 @@ async def run_claude(
 
     if stream:
         stream.report(report)
-    usage = event.get("usage")
-    tokens = {k: v for k, v in usage.items() if type(v) is int} if isinstance(usage, dict) else {}
-    return {"report": report, "thread_id": session, "usage": tokens}
+    tokens = counts(event.get("usage"))
+    models = event.get("modelUsage")
+    if not thread_id and isinstance(models, dict) and len(models) == 1:
+        name, detail = next(iter(models.items()))
+        native_model = native_model or safe_model(name)
+        tokens = tokens or counts(detail)
+    return {"report": report, "thread_id": session, "usage": tokens, "model": native_model}

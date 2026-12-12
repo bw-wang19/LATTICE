@@ -117,6 +117,10 @@ def test_gemini_ignores_other_provider_on_start_and_resume(tmp_path):
         assert session and (not previous or session == previous)
         assert [v for k, v in events if k == "model"][0] == model
         assert answer == f"answer-{model}"
+        assert [v for k, v in events if k == "usage"] == [
+            dict(model=model, input=5 * i, output=3 * i, tokens=8 * i)
+            for i in range(1, 2 if previous else 3)
+        ]
         assert "".join(v for k, v in events if k == "delta") == answer * (1 if previous else 2)
         if not previous:
             assert not row["guidance"] and [item["text"] for item in row["output"]] == [

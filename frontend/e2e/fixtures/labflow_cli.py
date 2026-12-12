@@ -99,7 +99,11 @@ def app_server() -> None:
         elif method == "thread/start":
             send(
                 id=request["id"],
-                result={"thread": {"id": thread}, "sandbox": {"type": "workspaceWrite"}},
+                result={
+                    "thread": {"id": thread},
+                    "model": request["params"].get("model", "offline-worker"),
+                    "sandbox": {"type": "workspaceWrite"},
+                },
             )
         elif method == "turn/start":
             send(id=request["id"], result={"turn": {"id": "active"}})
@@ -113,6 +117,21 @@ def app_server() -> None:
                     params={**scope, "itemId": "first", "delta": "正在**统计样例**"},
                 )
                 time.sleep(1.5)
+            usage = {
+                "inputTokens": 1000,
+                "cachedInputTokens": 100,
+                "outputTokens": 23,
+                "reasoningOutputTokens": 5,
+                "totalTokens": 1023,
+            }
+            send(
+                method="thread/tokenUsage/updated",
+                params={
+                    "threadId": thread,
+                    "turnId": "active",
+                    "tokenUsage": {"last": usage, "total": usage},
+                },
+            )
             item = {"type": "agentMessage", "id": "report", "text": worker_report()}
             send(
                 method="item/completed",

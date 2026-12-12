@@ -10,8 +10,10 @@ from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID
 
+from .catalog import safe_model
 from .codex_errors import codex_hint
 from .network import configure_proxy
+from .usage import CodexUsage, counts
 from .worker_stream import WorkerStream
 
 
@@ -137,13 +139,15 @@ async def run_codex(
     except OSError:
         raise RuntimeError("无法启动 Codex，请检查 CLI 路径、项目目录和任务目录权限。") from None
 
+    resumed = thread_id is not None
+    native_model = ""
     usage = {}
     preview = WorkerStream(on_output) if on_output else None
     failed = False
     hint = stderr_hint = ""
 
     async def consume(stream, *, events):
-        nonlocal thread_id, usage, failed, hint, stderr_hint
+        nonlocal thread_id, usage, failed, hint, stderr_hint, native_model
         async for line in _read_lines(stream):
             if events:
                 try:
@@ -153,6 +157,8 @@ async def run_codex(
                 if not isinstance(event, dict):
                     continue
                 kind = event.get("type")
+                if kind in ("thread.started", "turn.started", "turn.completed"):
+                    native_model = safe_model(event.get("model")) or native_model
                 if kind == "thread.started":
                     current = _uuid(event.get("thread_id")) or thread_id
                     if thread_id and current != thread_id:
@@ -171,7 +177,7 @@ async def run_codex(
                     ):
                         preview.text(item.get("id"), item.get("text"))
                 if kind == "turn.completed" and isinstance(event.get("usage"), dict):
-                    usage = {k: v for k, v in event["usage"].items() if type(v) is int}
+                    usage = counts(event["usage"])
                 if kind == "turn.failed":
                     failed = True
                 if kind not in ("turn.failed", "error"):
@@ -202,6 +208,10 @@ async def run_codex(
             raise RuntimeError(f"Codex 执行超时（{timeout:g} 秒），已停止任务。") from None
         raise
 
+    if usage and thread_id:
+        counter = CodexUsage(folder.parent, thread_id, resumed)
+        usage = counter.update(usage)
+        counter.save()
     if failed or process.returncode:
         hint = hint or stderr_hint or "运行时未返回具体原因。"
         raise RuntimeError(f"Codex 执行失败（退出码 {process.returncode}）。{hint}")
@@ -215,4 +225,4 @@ async def run_codex(
         raise RuntimeError("Codex 未返回有效的 JSON 对象，请检查输出格式和模型支持。") from None
     if preview:
         preview.report(report)
-    return {"report": report, "thread_id": thread_id, "usage": usage}
+    return {"report": report, "thread_id": thread_id, "usage": usage, "model": native_model}

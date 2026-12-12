@@ -14,6 +14,7 @@ from typing import Literal
 from filelock import FileLock, Timeout
 from pydantic import BaseModel, ValidationError
 
+from .catalog import safe_model
 from .codex import run_codex
 from .prompts import WORKER
 
@@ -195,6 +196,7 @@ class Journal:
         round_number: int = 1,
         executor: str = "codex",
         on_output: Callable[[str], None] | None = None,
+        on_usage: Callable[[str, str, dict], None] | None = None,
     ) -> dict:
         if not 1 <= len(title.strip()) <= 120 or not 1 <= len(task.strip()) <= 12000:
             raise ValueError("请提供简短标题（1–120 字）和完整任务（1–12000 字）。")
@@ -274,6 +276,8 @@ class Journal:
             else:
                 prompt += "\n本轮所有提问通过 needs_input 交付，不要调用交互式提问工具。"
             try:
+                if on_usage:
+                    on_usage(run_id, model or "", {})
                 result = await runner(
                     executable=command,
                     project=self.project,
@@ -288,6 +292,10 @@ class Journal:
                     **extra,
                 )
                 row.update(thread_id=result["thread_id"], usage=result["usage"])
+                if actual_model := safe_model(result.get("model")):
+                    row["model"] = actual_model
+                if on_usage:
+                    on_usage(run_id, row["model"] or "", row["usage"])
                 report, files = validate(self.project, result["report"])
                 row.update(report, files=files)
             except asyncio.CancelledError:

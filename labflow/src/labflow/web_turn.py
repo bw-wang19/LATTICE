@@ -15,6 +15,8 @@ from .codex import _read_lines, _stop, _uuid
 from .codex_errors import codex_hint
 from .runtimes import planner_env, planner_profile
 from .turn_channel import listen, stop_bridge
+from .usage import ClaudeUsage, CodexUsage, normalize_usage
+from .workflow import state_dir
 
 
 class PlannerError(RuntimeError):
@@ -135,7 +137,10 @@ async def _run(args, project, text, session_id, progress, control):
     if duplex:
         cmd.extend(["--input-format", "stream-json", "--replay-user-messages"])
 
+    native_model = safe_model(args.model)
+
     def report_model(value):
+        nonlocal native_model
         model = safe_model(value)
         if not model:
             return
@@ -145,6 +150,7 @@ async def _run(args, project, text, session_id, progress, control):
                 raise PlannerError(
                     "Gemini 运行时返回了与选择不符的模型，已停止本轮。请检查启动器路由。"
                 )
+        native_model = model
         progress("model", model)
 
     process = await asyncio.create_subprocess_exec(
@@ -189,6 +195,8 @@ async def _run(args, project, text, session_id, progress, control):
     async def consume() -> tuple[str, str]:
         nonlocal steering, in_flight
         native = answer = hint = ""
+        claude_usage = ClaudeUsage(bool(session_id))
+        codex_usage = None
         finished = False
         if duplex:
             await send_user(str(uuid4()), text)
@@ -207,6 +215,8 @@ async def _run(args, project, text, session_id, progress, control):
             kind = event.get("type")
             sid = None
             if engine == "codex":
+                if kind in ("thread.started", "turn.started", "turn.completed"):
+                    report_model(event.get("model"))
                 if kind == "thread.started":
                     sid = event.get("thread_id")
                     progress("ready", "")
@@ -221,6 +231,13 @@ async def _run(args, project, text, session_id, progress, control):
                     progress("text", answer)
                 elif kind == "turn.completed":
                     finished = True
+                    if native and isinstance(event.get("usage"), dict):
+                        if codex_usage is None:
+                            codex_usage = CodexUsage(state_dir(project), native, bool(session_id))
+                        usage = normalize_usage(codex_usage.update(event["usage"]), "codex")
+                        codex_usage.save()
+                        if usage:
+                            progress("usage", dict(model=native_model, **usage))
                 elif kind in {"turn.failed", "error"}:
                     error = event.get("error", event.get("message"))
                     hint = codex_hint(error) or _diagnose(error) or hint
@@ -290,6 +307,9 @@ async def _run(args, project, text, session_id, progress, control):
                     raise PlannerError(
                         hint or "规划端返回的原生会话编号不匹配，已停止。原对话已保留。"
                     )
+            if engine == "claude" and kind == "result":
+                for report in claude_usage.update(event, native_model):
+                    progress("usage", report)
         await process.wait()
         stderr_hint = await diagnostics
         if process.returncode or not finished or not native or not answer.strip():

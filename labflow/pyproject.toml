@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "personal-labflow"
-version = "0.5.1"
+version = "0.6.0"
 description = "Personal research workflow with independent planner and executor runtimes"
 requires-python = ">=3.10"
 dependencies = ["mcp>=2.3,<3", "pydantic>=2.12,<3", "filelock>=3.16,<4", "starlette>=1.0,<2", "uvicorn>=0.31,<1"]

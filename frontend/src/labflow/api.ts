@@ -66,6 +66,14 @@ export const defaultConfig: Config = {
   minutes: 60,
   rounds: 3,
 };
+export type UsageEntry = {
+  model: string;
+  tokens: number | null;
+  input?: number;
+  output?: number;
+  partial?: boolean;
+};
+export type Usage = { planner: UsageEntry[]; executor: UsageEntry[] };
 export type Summary = {
   id: string;
   title: string;
@@ -73,6 +81,7 @@ export type Summary = {
   config: Config;
   state: string;
   pending_approval?: boolean;
+  totals?: Usage;
 };
 export type AgentOutput = {
   role: "assistant" | "executor";
@@ -83,10 +92,18 @@ export type AgentOutput = {
 export type Guidance = { id: string; text: string };
 export type TurnOutput =
   | AgentOutput
-  | { role: "user"; text: string; guidance?: boolean; error?: string };
+  | {
+      role: "user";
+      text: string;
+      guidance?: boolean;
+      error?: string;
+      started?: string;
+      usage?: Usage;
+    };
 export type Approval = { id: string; title: string; task: string };
 export type Chat = Summary & {
   messages: TurnOutput[];
+  usage?: Usage;
   output?: TurnOutput[];
   approval?: Approval | null;
   guidance?: Guidance[];

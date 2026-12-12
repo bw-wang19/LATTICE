@@ -36,7 +36,7 @@ if prompt == "cancel":
         Path("stopped").touch()
         sys.exit(0)
     signal.signal(signal.SIGTERM, stopped)
-print(json.dumps(dict(type="system", subtype="init", session_id=sid)), flush=True)
+print(json.dumps(dict(type="system", subtype="init", session_id=sid, model="resolved")), flush=True)
 if prompt in ("hang", "cancel"):
     time.sleep(10)
 if prompt == "empty":
@@ -107,6 +107,7 @@ def test_scoped_turn_and_evidence(options):
         run_claude(**options, prompt=prompt, model="sonnet", on_thread=seen.append)
     )
     assert result["thread_id"] == SESSION and seen == [SESSION]
+    assert result["model"] == "resolved"
     assert result["usage"] == {"input_tokens": 15, "output_tokens": 6}
     report, files = validate(options["project"], result["report"])
     assert report["summary"] == prompt and files[0]["bytes"] == 2

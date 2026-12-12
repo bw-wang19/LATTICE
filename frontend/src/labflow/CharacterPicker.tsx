@@ -16,6 +16,7 @@ import maho from "./portraits/maho.webp";
 import kagari from "./portraits/kagari.webp";
 import yuki from "./portraits/yuki.webp";
 import upa from "./portraits/upa.webp";
+import meter from "./portraits/meter.webp";
 import "./characters.css";
 
 // Artwork IDs are browser preferences. Forms can share a Labmem number.
@@ -126,6 +127,26 @@ function Identity({ portrait }: { portrait: Portrait | null }) {
       {portrait?.member && <small>Labmem {portrait.member}</small>}{" "}
       <b>{portrait?.name ?? "原版曲面"}</b>
     </>
+  );
+}
+
+export function ChatBackdrop({ artwork }: { artwork: Portrait }) {
+  return (
+    <div
+      className="lf-chat-backdrop"
+      data-artwork={artwork.id}
+      style={accent(artwork)}
+      aria-hidden="true"
+    >
+      <img className="lf-chat-wave" src={artwork.src} alt="" />
+      <div className="lf-chat-portrait">
+        <img src={artwork.src} alt="" />
+        <span>
+          <Identity portrait={artwork} />
+        </span>
+      </div>
+      <img className="lf-chat-meter" src={meter} alt="" />
+    </div>
   );
 }
 

@@ -47,7 +47,10 @@ if prompt == "failed":
 print("x" * 300000)
 print("y" * 300000, file=sys.stderr)
 print(json.dumps({"type":"thread.started","thread_id":"b9e40fa3-7359-43ba-8a92-395b85141eb1"}))
-print(json.dumps({"type":"turn.completed","usage":{"input_tokens":9,"private":"ignored"}}))
+usage = {"input_tokens":9,"private":"ignored"}
+if prompt.isnumeric():
+    usage = {"input_tokens":int(prompt),"output_tokens":int(prompt)//10}
+print(json.dumps({"type":"turn.completed","usage":usage, "model":"resolved"}))
 report.write_text(json.dumps({"prompt":prompt,"args":args}))
 """
 
@@ -80,6 +83,14 @@ def test_codex_turn(options):
     assert prompt not in args
     assert not list(options["project"].iterdir())
     assert sorted(p.name for p in options["folder"].iterdir()) == ["report.json", "schema.json"]
+
+
+def test_exec_thread_totals_become_turn_usage(options):
+    first = asyncio.run(run_codex(**options, prompt="100"))
+    assert first["usage"] == {"input_tokens": 100, "output_tokens": 10}
+    assert first["model"] == "resolved"
+    second = asyncio.run(run_codex(**options, prompt="160", thread_id=THREAD))
+    assert second["usage"] == {"input_tokens": 60, "output_tokens": 6}
 
 
 def test_resume_explicit_uuid_in_git(options):

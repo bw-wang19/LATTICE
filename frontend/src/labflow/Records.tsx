@@ -8,13 +8,18 @@ import {
 import { useState } from "react";
 import type { Overview, Run } from "./api";
 import { effortLabel, request } from "./api";
-export const date = (time: string) =>
-  new Date(time).toLocaleString("zh-CN", {
-    month: "short",
-    day: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+const beijingTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  hourCycle: "h23",
+  month: "short",
+  day: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+export function date(time: string) {
+  const timestamp = Date.parse(time);
+  return Number.isFinite(timestamp) ? beijingTime.format(timestamp) : "";
+}
 const statuses: Record<string, string> = {
   running: "运行中",
   completed: "已交付",

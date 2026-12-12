@@ -473,7 +473,7 @@ wheels = [
 
 [[package]]
 name = "personal-labflow"
-version = "0.5.1"
+version = "0.6.0"
 source = { editable = "." }
 dependencies = [
     { name = "filelock" },

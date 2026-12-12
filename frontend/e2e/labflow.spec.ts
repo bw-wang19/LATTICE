@@ -650,3 +650,119 @@ test("a failed follow-up keeps the chat and can be edited without auto-retrying"
   await expect(answer.last()).toContainText("已续接");
   await expect(answer.last()).toContainText("修改后的追问");
 });
+
+test("turns retain Beijing timestamps and separate model usage after a reload", async ({
+  page,
+}) => {
+  await page.goto("/#labflow");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  const turns = page.locator(".lf-turn-usage");
+  const totals = page.locator(
+    '.conversation-nav[aria-current="page"] .lf-chat-usage',
+  );
+  const dates = page.locator(".lf-turn-time");
+
+  async function send(model: string, text: string) {
+    await page.getByRole("button", { name: /Planner 运行时/ }).click();
+    await page
+      .getByRole("dialog", { name: "选择 Planner" })
+      .getByRole("combobox", { name: "模型", exact: true })
+      .selectOption(model);
+    await page.keyboard.press("Escape");
+    await input.fill(text);
+    const sent = page.waitForResponse((r) => r.url().endsWith("/messages"));
+    await input.press("Enter");
+    const { started } = await (await sent).json();
+    return started as string;
+  }
+
+  const first = await send("sonnet", "运行示例，分别记录用量");
+  await expect(page.locator("article").last()).toContainText("运行编号");
+  await expect(totals).toContainText("1,023 tokens");
+  await expect(
+    page.getByRole("button", { name: "定位第 1 轮 Executor" }),
+  ).toBeVisible();
+  const second = await send("haiku", "只讨论下一步");
+  await expect(page.locator("article").last()).toContainText("已续接");
+
+  async function verify() {
+    await expect(turns).toHaveCount(2);
+    await expect(turns.locator('[data-usage-role="planner"]')).toHaveText([
+      "Planner Claude Sonnet 15 tokens",
+      "Planner Claude Haiku 15 tokens",
+    ]);
+    await expect(turns.locator('[data-usage-role="executor"]')).toHaveText([
+      "Executor offline-worker 1,023 tokens",
+      "Executor 未调用",
+    ]);
+    await expect(totals.locator("[data-usage-role]")).toHaveText([
+      "Planner 30 tokens",
+      "Executor 1,023 tokens",
+    ]);
+    await expect(dates).toHaveCount(2);
+    for (const [i, started] of [first, second].entries()) {
+      const local = new Date(Date.parse(started) + 8 * 3600_000);
+      const expected = `${local.getUTCMonth() + 1}月${local.getUTCDate()}日 ${local.toISOString().slice(11, 16)} 北京时间`;
+      await expect(dates.nth(i)).toHaveAttribute("datetime", started);
+      await expect(dates.nth(i)).toHaveText(expected);
+    }
+  }
+  await verify();
+  await page.reload();
+  await verify();
+  await expect(
+    page.getByRole("button", { name: "定位第 2 轮 Planner" }),
+  ).toBeVisible();
+});
+
+test("desktop chat keeps navigation visible and jumps to a previewed message", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto("/#labflow");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  await input.fill("比较两个实验方案");
+  await input.press("Enter");
+  const firstAnswer = page.locator("article.lf-agent").first();
+  const stop = page.getByRole("button", { name: "停止本轮" });
+  await expect(firstAnswer).toContainText("Claude 已回复");
+  await expect(stop).toBeHidden();
+  await input.fill(
+    "整理以下样例。" + "这是一段用于测试长对话定位的合成文字。".repeat(70),
+  );
+  await input.press("Enter");
+  await expect(page.locator("article.lf-agent").last()).toContainText("已续接");
+  await expect(stop).toBeHidden();
+  await expect(firstAnswer).not.toBeInViewport();
+
+  await expect(page.getByRole("button", { name: "新建对话" })).toBeInViewport();
+  await expect(
+    page.locator('.conversation-nav[aria-current="page"]'),
+  ).toBeInViewport();
+  const meter = page.locator(".lf-chat-meter");
+  await expect(meter).toBeInViewport({ ratio: 1 });
+  await expect(meter).not.toHaveJSProperty("naturalWidth", 0);
+  const box = (await meter.boundingBox())!;
+  expect(box.x).toBeGreaterThan(1600 * 0.75);
+  expect(box.y).toBeGreaterThan(900 * 0.75);
+
+  const rail = page.getByRole("navigation", { name: "对话快速定位" });
+  const question = rail.getByRole("button", { name: "定位第 1 轮 YOU" });
+  const answer = rail.getByRole("button", { name: "定位第 1 轮 Planner" });
+  const tip = rail.getByRole("tooltip");
+  await answer.hover();
+  await expect(tip).toContainText("比较两个实验方案");
+  await expect(tip).toContainText("Claude 已回复");
+  await answer.click();
+  await expect(firstAnswer).toBeInViewport({ ratio: 1 });
+  await question.hover();
+  await expect(tip).toContainText("比较两个实验方案");
+  await expect(tip).toContainText("Planner · Claude 已回复");
+  await question.click();
+  await expect(page.locator(".lf-user").first()).toBeInViewport({ ratio: 1 });
+  await question.press("End");
+  const latest = rail.getByRole("button", { name: "定位第 2 轮 Planner" });
+  await expect(latest).toBeFocused();
+  await latest.press("Enter");
+  await expect(page.locator("article.lf-agent").last()).toBeInViewport();
+});

@@ -14,6 +14,8 @@ from .codex import _uuid
 from .codex_errors import codex_hint
 from .runtimes import planner_env
 from .turn_channel import stop_bridge
+from .usage import CodexUsage, normalize_usage
+from .workflow import state_dir
 
 
 async def _start(process, cmd, project, args, session_id):
@@ -68,7 +70,7 @@ async def _start(process, cmd, project, args, session_id):
     return session, response
 
 
-async def _stream(process, session, turn, progress, guidance):
+async def _stream(process, session, turn, progress, guidance, usage, model):
     from .web_turn import _tool
 
     pending = {}
@@ -95,6 +97,7 @@ async def _stream(process, session, turn, progress, guidance):
     steering = asyncio.create_task(steer()) if guidance is not None else None
     answer = ""
     retry_hint = ""
+    last_usage = None
     current = None
     finished = set()
     try:
@@ -125,6 +128,15 @@ async def _stream(process, session, turn, progress, guidance):
                     raise RuntimeError("规划端返回了空回复，请核查执行记录后重试。")
                 return answer.strip()
             if params.get("turnId") != turn:
+                continue
+            if method == "thread/tokenUsage/updated":
+                packet = params.get("tokenUsage")
+                if isinstance(packet, dict):
+                    raw = usage.update(packet.get("total"), packet.get("last"))
+                    report = normalize_usage(raw, "codex")
+                    if report and report != last_usage:
+                        progress("usage", dict(model=model, **report))
+                        last_usage = report
                 continue
             if method == "error":
                 retry_hint = codex_hint(params.get("error")) or retry_hint
@@ -191,7 +203,12 @@ async def run_codex_live(args, project, text, session_id, progress, control) -> 
     async def consume():
         session, response = await _start(process, cmd, project, args, session_id)
         progress("ready", "")
-        if model := safe_model(response.get("model")):
+        model = (
+            safe_model(response.get("model"))
+            or safe_model(response["thread"].get("model"))
+            or safe_model(args.model)
+        )
+        if model:
             progress("model", model)
         effort = args.planner_effort or response.get("reasoningEffort")
         if effort in CODEX:
@@ -207,9 +224,13 @@ async def run_codex_live(args, project, text, session_id, progress, control) -> 
         turn = response["turn"]["id"]
         if not isinstance(turn, str) or not turn:
             raise ValueError
-        return session, await _stream(
-            process, session, turn, progress, getattr(args, "guidance", None)
-        )
+        usage = CodexUsage(state_dir(project), session, bool(session_id))
+        try:
+            return session, await _stream(
+                process, session, turn, progress, getattr(args, "guidance", None), usage, model
+            )
+        finally:
+            usage.save()
 
     finished = False
     try:

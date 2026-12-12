@@ -47,6 +47,13 @@ event("item/agentMessage/delta", itemId="a", delta="stray", threadId="other")
 event("item/agentMessage/delta", itemId="a", delta="old", turnId="turn0")
 event("item/reasoning/textDelta", itemId="private", delta="hidden")
 event("item/agentMessage/delta", itemId="a", delta="先查")
+if case == "usage":
+    event("thread/tokenUsage/updated", turnId="old", tokenUsage={
+         "total":{"inputTokens":100,"outputTokens":10}, "last":{"inputTokens":5,"outputTokens":1}})
+    for total, last in [(1020,20),(1020,20),(1050,30)]:
+        event("thread/tokenUsage/updated", tokenUsage={
+             "total":{"inputTokens":total,"outputTokens":total//10,"cachedInputTokens":total//2},
+             "last":{"inputTokens":last,"outputTokens":last//10,"cachedInputTokens":last//2}})
 if case == "network":
     event("error",willRetry=True,error={"message":"request timed out (private)"})
     event("error",willRetry=False,error={"message":"private"})
@@ -131,6 +138,16 @@ async def run(tmp_path, case, events, *, permission="auto", session_id=None):
 
 def read(path: Path):
     return json.loads(path.read_text())
+
+
+def test_live_usage_excludes_previous_turn_and_duplicate_events(tmp_path, monkeypatch):
+    monkeypatch.setenv("LABFLOW_HOME", str(tmp_path / "state"))
+    events = []
+    asyncio.run(run(tmp_path, "usage", events, session_id=SESSION))
+    assert [v for k, v in events if k == "usage"] == [
+        {"model": "test-model", "input": 20, "output": 2, "tokens": 22},
+        {"model": "test-model", "input": 50, "output": 5, "tokens": 55},
+    ]
 
 
 def test_live_steer_and_resume(tmp_path):

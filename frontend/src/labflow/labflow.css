@@ -105,6 +105,36 @@
   flex: 1;
   min-height: 50px;
 }
+.lf-history .conversation-nav:has(.lf-chat-usage) {
+  align-items: flex-start;
+}
+.lf-history .conversation-nav:has(.lf-chat-usage) .active-dot {
+  margin-top: 5px;
+}
+.lf-chat-usage {
+  display: grid;
+  gap: 3px;
+  margin-top: 8px;
+  color: #aab8c5;
+  font-size: 10px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.lf-chat-usage > span {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 4px;
+}
+.lf [data-usage-role] > b {
+  font-weight: 500;
+}
+.lf [data-usage-role="planner"] > b {
+  color: #90d4b9;
+}
+.lf [data-usage-role="executor"] > b {
+  color: #bba8df;
+}
 .lf .history-empty {
   color: #788695;
 }
@@ -717,29 +747,63 @@
 }
 .lf-turn-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  color: var(--muted);
-  font-size: 10px;
+  gap: 7px 10px;
+  color: #b5cef0;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.12em;
 }
-.lf-turn-label:after {
+.lf-turn-label::after {
   content: "";
   flex: 1;
   height: 1px;
-  background: var(--line);
+  background: #293847;
 }
-.lf-turn-label span {
-  border: 1px solid #3b6253;
-  background: #1c3029;
+.lf-turn-number {
+  border: 1px solid #425b77;
+  background: #213043;
   font: 12px monospace;
   letter-spacing: 0;
-  color: var(--accent);
   border-radius: 5px;
   padding: 4px 6px;
 }
+.lf-turn-time,
+.lf-turn-usage {
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: normal;
+  color: #a3b2c4;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+.lf-turn-usage,
+.lf-turn-usage > span,
+.lf-model-cost {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+.lf-turn-usage {
+  order: 1;
+  column-gap: 18px;
+}
+.lf-model-cost {
+  overflow-wrap: anywhere;
+}
+.lf-model-cost > span:last-child {
+  color: #d0dbe8;
+  white-space: nowrap;
+}
 .lf-user {
+  padding: 14px clamp(12px, 2vw, 18px);
+  border: 1px solid #273645;
+  border-radius: 12px;
+  background: #161f2b;
   margin: 36px 0 24px;
   font-size: 16px;
   line-height: 1.8;
@@ -748,7 +812,7 @@
   margin-top: 20px;
 }
 .lf-question {
-  margin-top: 15px;
+  margin-top: 10px;
   color: #eff3f5;
   font-weight: 520;
   overflow-wrap: anywhere;
@@ -819,8 +883,22 @@
 .lf-agent + .lf-agent {
   margin-top: 22px;
 }
+.lf-agent[data-role="executor"] {
+  padding-block: 13px;
+  padding-right: 16px;
+  background: #1b1926;
+  border-left-color: #9d84d1;
+  border-radius: 0 10px 10px 0;
+}
 .lf-agent[data-role="executor"] > h3:first-child {
   color: var(--purple);
+}
+.lf-agent[data-role="executor"] :not(pre) > code {
+  color: #d6baff;
+  background: #302940;
+}
+.lf-agent + .lf-progress {
+  margin-top: 12px;
 }
 .lf-approval,
 .lf-queue {
@@ -876,10 +954,15 @@
   }
 }
 .lf-agent {
+  border-left: 2px solid #579b81;
+  padding-left: clamp(12px, 2vw, 18px);
   overflow-wrap: anywhere;
   font-size: 15px;
   line-height: 1.8;
   color: #c4d0da;
+}
+.lf-agent > :last-child {
+  margin-bottom: 0;
 }
 .lf-agent > h3:first-child {
   display: flex;
@@ -891,7 +974,7 @@
   margin: 0 0 12px;
 }
 .lf-agent > h3:first-child span {
-  color: var(--muted);
+  color: var(--sub);
   font-size: 11px;
   font-weight: 400;
 }

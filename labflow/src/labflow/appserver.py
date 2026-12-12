@@ -9,8 +9,10 @@ from collections.abc import Awaitable, Callable
 from itertools import count
 from pathlib import Path
 
+from .catalog import safe_model
 from .codex import _stop, _uuid, worker_env
 from .codex_errors import codex_hint
+from .usage import CodexUsage
 from .worker_stream import WorkerStream
 
 _DECLINE = {
@@ -24,13 +26,6 @@ _DECLINE = {
     },
     "execCommandApproval": {"decision": "abort"},
     "applyPatchApproval": {"decision": "abort"},
-}
-_USAGE = {
-    "inputTokens": "input_tokens",
-    "cachedInputTokens": "cached_input_tokens",
-    "cacheWriteInputTokens": "cache_write_input_tokens",
-    "outputTokens": "output_tokens",
-    "reasoningOutputTokens": "reasoning_output_tokens",
 }
 _EXPIRED = "Codex 的提问已失效或本轮已结束，无法确认答复送达。"
 
@@ -117,9 +112,9 @@ async def _call(process, number: int, method: str, **params) -> dict:
 
 
 async def _turn(
-    process, thread_id, turn_id, on_question, stream: WorkerStream | None = None
-) -> tuple[str, dict]:
-    report, usage = "", {}
+    process, thread_id, turn_id, on_question, usage: CodexUsage, stream: WorkerStream | None = None
+) -> str:
+    report = ""
     retry_hint = ""
     private = set()
     pending = deque()
@@ -195,7 +190,7 @@ async def _turn(
                     )
                 if pending or steers:
                     raise RuntimeError(_EXPIRED)
-                return report, usage
+                return report
             elif params.get("turnId") != turn_id:
                 continue
             elif stream and method == "item/started":
@@ -217,8 +212,9 @@ async def _turn(
                     if item.get("phase") in (None, "final_answer"):
                         report = item["text"]
             elif method == "thread/tokenUsage/updated":
-                total = params["tokenUsage"]["total"]
-                usage = {name: total[k] for k, name in _USAGE.items() if type(total.get(k)) is int}
+                packet = params.get("tokenUsage")
+                if isinstance(packet, dict):
+                    usage.update(packet.get("total"), packet.get("last"))
             elif method == "error":
                 retry_hint = codex_hint(params.get("error")) or retry_hint
                 if not params.get("willRetry"):
@@ -320,6 +316,9 @@ async def run_appserver(
         session = _uuid(response["thread"]["id"])
         if not session or (thread_id and session != thread_id):
             raise RuntimeError("Codex 返回了无效的会话 UUID。")
+        native_model = safe_model(response.get("model")) or safe_model(
+            response["thread"].get("model")
+        )
         if on_thread:
             on_thread(session)
         response = await _call(
@@ -335,12 +334,16 @@ async def run_appserver(
         if not isinstance(turn_id, str) or not turn_id:
             raise ValueError
         stream = WorkerStream(on_output) if on_output else None
-        report, usage = await _turn(process, session, turn_id, on_question, stream)
-        return session, report, usage
+        usage = CodexUsage(folder.parent, session, bool(thread_id))
+        try:
+            report = await _turn(process, session, turn_id, on_question, usage, stream)
+        finally:
+            usage.save()
+        return session, report, usage.current, native_model
 
     finished = False
     try:
-        session, raw, usage = await asyncio.wait_for(run(), timeout)
+        session, raw, usage, native_model = await asyncio.wait_for(run(), timeout)
         finished = True
     except asyncio.TimeoutError:
         raise RuntimeError(f"Codex 执行超时（{timeout:g} 秒），已停止任务。") from None
@@ -358,4 +361,7 @@ async def run_appserver(
         output.write_text(raw, encoding="utf-8")
     except (TypeError, ValueError, AttributeError, RecursionError):
         raise RuntimeError("Codex 未返回有效的 JSON 对象，请检查输出格式和模型支持。") from None
-    return {"thread_id": session, "report": report, "usage": usage}
+    result = {"thread_id": session, "report": report, "usage": usage}
+    if native_model:
+        result["model"] = native_model
+    return result
