@@ -82,6 +82,10 @@ test("real backend automatically creates multi-parent DAG and restores saved con
   await send(page, "Explain PostgreSQL replication.", 2);
   await send(page, "Compare SQLite backups and PostgreSQL replication.", 3);
   await expect(page.locator(".react-flow__edge")).toHaveCount(2);
+  const search = page.getByRole("textbox", { name: "搜索对话节点" });
+  await search.fill("SQLite");
+  await search.clear();
+  await expect(page.locator(".react-flow__edge")).toHaveCount(2);
   await expect(page.getByTestId("turn-3")).toContainText("[MOCK]");
   await page.getByRole("tab", { name: "上下文检查" }).click();
   await expect(

@@ -308,8 +308,8 @@ function GraphCanvas({
         .map((turn) => turn.id),
     );
     setNodes((currentNodes) => {
-      const currentPositions = new Map(
-        currentNodes.map((node) => [node.id, node.position]),
+      const previousNodes = new Map(
+        currentNodes.map((node) => [node.id, node]),
       );
       return graph.nodes.map<TurnFlowNode>((turn) => {
         const isMatch = matchingIds.has(turn.id);
@@ -331,7 +331,10 @@ function GraphCanvas({
           id: turn.id,
           type: "turn",
           position: positions?.get(turn.id) ??
-            currentPositions.get(turn.id) ?? { x: 0, y: 0 },
+            previousNodes.get(turn.id)?.position ?? { x: 0, y: 0 },
+          // React Flow drops cached handle bounds if a controlled node loses
+          // its measurements while only its selection or labels have changed.
+          measured: previousNodes.get(turn.id)?.measured,
           width: GRAPH_NODE_WIDTH,
           height: GRAPH_NODE_HEIGHT,
           selected: turn.id === selectedNodeId,
