@@ -6,7 +6,7 @@
 
 **从一个研究问题出发，沿着证据回到每一次决策。**
 
-[快速开始](#快速开始)　·　[账号与密钥](#账号与密钥)　·　[第一次实验](#第一次实验)　·　[对话图谱](#对话图谱)　·　[常见问题](#常见问题)
+[快速开始](#快速开始)　·　[账号与密钥](#账号与密钥)　·　[环境变量](#环境变量)　·　[第一次实验](#第一次实验)　·　[对话图谱](#对话图谱)　·　[常见问题](#常见问题)
 
 <img src="assets/readme/labflow.png" alt="LabFlow 工作台，Gemini 4 Carbon 负责规划，Codex 负责执行" width="100%">
 
@@ -67,7 +67,9 @@ uv pip install --python .venv/bin/python -e . -e ./labflow
 
 ## 账号与密钥
 
-在**运行后端的机器**上安装并登录。只需要配置想用的两端，同一个运行时也能兼任两种角色。只装 Codex 就可以开始。
+在**运行后端的机器**上配置凭证。只换浏览器时无需重复配置。换到另一台机器运行后端时，`git pull` 不会带上密钥、登录状态或环境变量。
+
+**用 Gemini 规划、Codex 执行**，依次完成 [Codex 登录](#codex) → [保存 Gemini API Key](#gemini) → [设置环境变量并检查启动器](#环境变量)。这个组合无需 Anthropic 账号或 `ANTHROPIC_API_KEY`。只想用 Codex 时，两端都选 Codex 即可。
 
 | 网页选项 | CLI 名称 | 怎样授权 | 作为 Executor 时 |
 | --- | --- | --- | --- |
@@ -103,32 +105,30 @@ codex login status
 
 ### Gemini
 
-**网页中的 Gemini 走 Gemini API。** 安装 [Claude Code 客户端](https://code.claude.com/docs/en/quickstart)，然后用 Google 账号进入 [Google AI Studio](https://aistudio.google.com/apikey) 创建 [Gemini API Key](https://ai.google.dev/gemini-api/docs/api-key)。这条路径无需登录 Anthropic。
+LabFlow 用 [Claude Code](https://code.claude.com/docs/en/quickstart) 管理会话和工具，由内置启动器将模型请求送到 Gemini API。先安装客户端，已安装时只需检查版本。
 
 ```bash
 curl -fsSL https://claude.ai/install.sh | bash
 export PATH="$HOME/.local/bin:$PATH"
 claude --version
+```
 
+登录 [Google AI Studio](https://aistudio.google.com/apikey) 创建 [Gemini API Key](https://ai.google.dev/gemini-api/docs/api-key)。复制下面整段到 Bash，出现提示后再粘贴密钥并回车。输入时屏幕不会显示密钥。
+
+```bash
 (
   umask 077
   dir="$HOME/.config/claude-gemini"
   mkdir -p "$dir" || exit 1
-  read -rsp 'Gemini API Key > ' key
+  read -rsp 'Gemini API Key > ' key || exit 1
   echo
   test -n "$key" || exit 1
   tmp=$(mktemp "$dir/key.XXXXXX") || exit 1
   printf '%s\n' "$key" > "$tmp" && mv "$tmp" "$dir/gemini-api-key"
 )
-
-.venv/bin/labflow doctor --planner claude-gemini --executor codex
 ```
 
-重复运行括号内的命令可替换旧密钥。检测到密钥文件后，新项目会优先选择 Gemini，默认模型为 `gemini-4-hydrogen`。已有对话保留原来的 Planner。你可以用 `LABFLOW_PLANNER` 指定其他默认运行时。
-
-内置 Gemini 启动器只为本次调用配置回环网关，隔离 Claude Code 的用户、项目和本地设置，避免它们覆盖 Gemini 的地址、认证或模型。它保留原生对话历史和显式传入的 LabFlow 工具。缺少配置时请先修复启动器，工作台不会将已选的 Gemini 自动替换为其他运行时。
-
-LabFlow 自带 `labflow-gemini` 启动器。首次调用由 uv 下载固定版本的 LiteLLM，随后通过回环地址为本次调用转换协议。`doctor` 检查本机依赖和配置，不验证上游可用额度。
+内置启动器从 `~/.config/claude-gemini/gemini-api-key` 读取密钥。该文件只放一行密钥，权限为 `600`。重复执行上面的命令可替换旧密钥。仅设置 `GEMINI_API_KEY` 或 `GOOGLE_API_KEY` 不会配置这个启动器。保存后直接前往[环境变量](#环境变量)。
 
 <details>
 <summary>我有 Google 个人订阅，怎样直接用 Google 账号登录？</summary>
@@ -163,6 +163,47 @@ export ANTHROPIC_API_KEY
 ```
 
 [Anthropic Console](https://platform.claude.com/settings/keys) 可创建 API Key。账号模式和 API 模式建议分开用不同的终端环境，避免环境变量覆盖登录选择。
+
+## 环境变量
+
+以下示例使用内置 Gemini 启动器和 PATH 中的 `claude`、`codex`。在仓库根目录、**准备启动服务的同一个 Bash 终端**执行。第一行只清除当前终端里的自定义启动器路径，保留你原有的 Claude Code 配置文件。
+
+```bash
+unset LABFLOW_CLAUDE_GEMINI LABFLOW_CLAUDE LABFLOW_CODEX
+export LABFLOW_PLANNER=claude-gemini
+export LABFLOW_EXECUTOR=codex
+
+.venv/bin/labflow doctor
+codex login status
+```
+
+确认 `doctor` 的 Planner 路径以 **`.venv/bin/labflow-gemini`** 结尾，两端均显示「可用」，再[启动工作台](#第一次实验)。`doctor` 只检查本机配置，无法验证 API 密钥是否有效或剩余额度。
+
+```text
+Planner  Gemini · …/.venv/bin/labflow-gemini · 可用
+Executor  Codex · codex · 可用
+```
+
+> [!IMPORTANT]
+> 未指定 `LABFLOW_PLANNER` 时，有 Gemini 密钥文件就默认选 Gemini，缺少该文件时默认选 Claude Code。网页会优先沿用当前项目保存的选择，已有对话保留原 Planner。发送前确认绿色卡片显示 Gemini，紫色卡片显示 Codex。
+
+| 设置 | 何时使用 |
+| --- | --- |
+| `LABFLOW_PLANNER` | 指定终端和网页新项目的默认 Planner。终端聊天时 `--planner` 优先，网页启动命令 `labflow ui --planner ...` 不会更改网页默认值。 |
+| `LABFLOW_EXECUTOR` | 指定终端默认 Executor，可用 `--executor` 覆盖。网页在紫色卡片上选择。 |
+| `LABFLOW_PLANNER_MODEL`、`LABFLOW_EXECUTOR_MODEL` | 指定终端两端的模型，例如 `export LABFLOW_PLANNER_MODEL=gemini-4-carbon`。内置 Gemini 默认用 `gemini-4-hydrogen`。 |
+| `LABFLOW_PLANNER_EFFORT`、`LABFLOW_EXECUTOR_EFFORT` | 指定终端推理强度，例如 `export LABFLOW_PLANNER_EFFORT=high`。网页的模型与强度在各自卡片上设置。 |
+| `LABFLOW_CLAUDE_GEMINI` | 设置后优先使用指定的外部启动器。留空且有密钥文件时使用内置版。缺少密钥文件时可能找到 PATH 中的旧 `claude-gemini`。 |
+| `LABFLOW_CLAUDE`、`LABFLOW_CODEX` | 仅在需要指定客户端可执行文件路径时设置。 |
+| `HTTPS_PROXY` | 需要代理时填实际代理地址。未设置 HTTPS 或 ALL 代理变量时，内置 Gemini 也可从 `~/.config/claude-gemini/proxy-port` 读取本机 HTTP 代理端口。 |
+
+**配置生效范围**　`export` 只影响当前终端及其后续启动的进程。长期使用时可把上面两行 `export` 放进 `~/.bashrc`。修改后在同一终端重启服务。
+
+- 独立的 `labflow` 和 `labflow ui` 不会自动加载仓库的 `.env`。
+- 集成入口 `lattice serve` 会加载 `.env` 并保留终端已有的变量。用内置 Gemini 时，也要检查 `.env` 里是否还有旧的 `LABFLOW_CLAUDE_GEMINI` 路径。
+- [对话图谱](#对话图谱)使用的 `MODEL_API_KEY` 与 LabFlow 的 Gemini 密钥分别配置。
+
+**从旧版升级**　`git pull` 后按[快速开始](#快速开始)重新执行可编辑安装和前端构建，重启服务。使用 `.venv/bin/labflow` 可避免调用全局旧版本。0.4.1 的内置启动器隔离 Claude Code 的用户、项目和本地路由设置，首次调用时由 uv 下载 LiteLLM。
 
 ## 第一次实验
 
