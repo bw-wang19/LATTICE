@@ -39,6 +39,7 @@ export type Meta = {
   projects: Project[];
   profiles: Profile[];
   default_planner?: string;
+  streaming?: boolean;
   standalone: boolean;
 };
 export type Config = {
@@ -49,6 +50,7 @@ export type Config = {
   planner_effort: string;
   executor_effort: string;
   native: boolean;
+  permission: "auto" | "ask" | "read-only";
   minutes: number;
   rounds: number;
 };
@@ -60,6 +62,7 @@ export const defaultConfig: Config = {
   planner_effort: "",
   executor_effort: "",
   native: true,
+  permission: "auto",
   minutes: 60,
   rounds: 3,
 };
@@ -69,9 +72,24 @@ export type Summary = {
   updated: string;
   config: Config;
   state: string;
+  pending_approval?: boolean;
 };
+export type AgentOutput = {
+  role: "assistant" | "executor";
+  text: string;
+  name?: string;
+  intermediate?: boolean;
+};
+export type Guidance = { id: string; text: string };
+export type TurnOutput =
+  | AgentOutput
+  | { role: "user"; text: string; guidance?: boolean; error?: string };
+export type Approval = { id: string; title: string; task: string };
 export type Chat = Summary & {
-  messages: { role: "user" | "assistant"; text: string; error?: string }[];
+  messages: TurnOutput[];
+  output?: TurnOutput[];
+  approval?: Approval | null;
+  guidance?: Guidance[];
   preview: string;
   stage: string;
   started?: string;

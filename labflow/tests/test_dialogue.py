@@ -2,6 +2,9 @@
 
 import asyncio
 import json
+import tempfile
+from contextlib import AsyncExitStack
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -13,6 +16,7 @@ from labflow.__main__ import parse
 from labflow.bridge import server_config
 from labflow.cli import planner_command
 from labflow.dialogue import Dialogue
+from labflow.turn_channel import listen
 from labflow.workflow import Journal
 
 THREAD = str(uuid4())
@@ -112,7 +116,8 @@ def test_approval_flags_and_transport(tmp_path):
         parse(["--rounds", "0"])
 
 
-def test_mcp_followup_reaches_same_codex_process_context(tmp_path):
+@pytest.mark.parametrize("web", [False, True])
+def test_mcp_followup_reaches_same_codex_process_context(tmp_path, web):
     executable = tmp_path / "fake.py"
     executable.write_text(
         """import sys,json
@@ -138,8 +143,25 @@ Path(args[args.index("-o")+1]).write_text(json.dumps(result))
         env={"LABFLOW_HOME": str(tmp_path / "state")},
     )
 
+    approvals = []
+    output = []
+
+    def progress(kind, value):
+        if kind == "worker":
+            output.append(value)
+        elif kind == "approval":
+            approvals.append(value)
+            choice = asyncio.get_running_loop().create_future()
+            choice.set_result(True)
+            return choice
+
     async def exercise():
-        async with Client(params, read_timeout_seconds=10) as client:
+        async with AsyncExitStack() as stack:
+            if web:
+                control = stack.enter_context(tempfile.TemporaryDirectory())
+                await stack.enter_async_context(listen(Path(control), progress))
+                params.args.extend(["--control", control, "--web-permission", "ask"])
+            client = await stack.enter_async_context(Client(params, read_timeout_seconds=10))
 
             async def call(name, **kwargs):
                 res = await client.call_tool(name, kwargs)
@@ -151,12 +173,23 @@ Path(args[args.index("-o")+1]).write_text(json.dumps(result))
                 "review", review_id=first["review_id"], decision="answer", answers=["详版"]
             )
             assert second["status"] == "completed" and second["round"] == 2
+            if web:
+                assert "已评估" in "".join(output)
+                second = await call(
+                    "review", review_id=second["review_id"], decision="revise", feedback="详版补表"
+                )
             await call(
                 "review", review_id=second["review_id"], decision="accept", feedback="已核对"
             )
             rec = await call("history", run_id=second["run_id"])
             assert rec["review"]["decision"] == "accept"
             assert rec["effort"] == "high"
+            if web:
+                assert [item["task"] for item in approvals] == [
+                    "需要详细过程",
+                    "需要哪种报告？\n→ 详版",
+                    "详版补表",
+                ]
 
     asyncio.run(exercise())
 
@@ -249,3 +282,35 @@ def test_stop_while_waiting_releases_lock(tmp_path, monkeypatch, stop):
             pass
 
     asyncio.run(exercise())
+
+
+def test_worker_output_may_continue_while_an_async_answer_awaits_approval():
+    from labflow.turn_channel import BridgeChannel
+
+    async def exercise(control):
+        received = asyncio.Event()
+        pending = asyncio.get_running_loop().create_future()
+        chunks = []
+
+        def progress(kind, value):
+            if kind == "approval":
+                received.set()
+                return pending
+            if kind == "worker":
+                chunks.append(value)
+                pending.set_result(True)
+
+        async with listen(control, progress):
+            channel = BridgeChannel(control, "ask")
+            try:
+                job = asyncio.create_task(channel.authorize("回复问题", "详版"))
+                await asyncio.wait_for(received.wait(), 2)
+                channel.output("还有一项检查")
+                await asyncio.wait_for(job, 2)
+                await channel.flush()
+                assert chunks == ["还有一项检查"]
+            finally:
+                channel.close()
+
+    with tempfile.TemporaryDirectory() as root:
+        asyncio.run(exercise(Path(root)))

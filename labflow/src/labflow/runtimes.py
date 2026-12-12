@@ -7,6 +7,10 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .live import Guidance
 
 from .catalog import GEMINI_MODELS, public_catalog
 
@@ -27,6 +31,8 @@ class Options:
     resume: bool = False
     planner_effort: str | None = None
     executor_effort: str | None = None
+    permission: str = "auto"
+    guidance: Guidance | None = None
 
 
 @dataclass(frozen=True)

@@ -66,6 +66,8 @@ def codex_command(
 
     smoke = headless and "--single" in args
     tools = ["delegate"] if smoke else ["delegate", "review", "history", "checkpoint"]
+    if "--web-permission" in args and args[args.index("--web-permission") + 1] == "read-only":
+        tools = ["history"]
     settings = {
         "developer_instructions": prompt,
         "approvals_reviewer": "user",

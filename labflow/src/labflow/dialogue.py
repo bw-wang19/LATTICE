@@ -4,6 +4,7 @@ import asyncio
 import json
 import time
 import uuid
+from collections.abc import Callable
 from typing import Literal
 
 from .workflow import Journal
@@ -22,12 +23,14 @@ class Dialogue:
         transport: str,
         executor: str = "codex",
         effort: str | None = None,
+        on_output: Callable[[str], None] | None = None,
     ):
         self.journal = journal
         self.command = command
         self.executor = executor
         self.model = model
         self.effort = effort
+        self.on_output = on_output
         self.seconds = seconds
         self.rounds = rounds
         self.native = transport == "app-server"
@@ -57,6 +60,7 @@ class Dialogue:
                 effort=self.effort,
                 on_question=self._ask if self.native else None,
                 round_number=self.number,
+                on_output=self.on_output,
             )
         )
         return await self._receive()

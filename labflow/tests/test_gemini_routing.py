@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+from labflow.live import Guidance
 from labflow.runtimes import Options
 from labflow.web_turn import run_turn
 
@@ -54,7 +55,13 @@ class Messages(BaseHTTPRequestHandler):
         )
         emit("message_start", message=message)
         emit("content_block_start", index=0, content_block=dict(type="text", text=""))
-        emit("content_block_delta", index=0, delta=dict(type="text_delta", text=f"answer-{model}"))
+        emit("content_block_delta", index=0, delta=dict(type="text_delta", text="answer-"))
+        self.wfile.flush()
+        if "synthetic question" in json.dumps(body["messages"]) and not resumed:
+            import time
+
+            time.sleep(0.4)
+        emit("content_block_delta", index=0, delta=dict(type="text_delta", text=model))
         emit("content_block_stop", index=0)
         emit("message_delta", delta=dict(stop_reason="end_turn"), usage=dict(output_tokens=3))
         emit("message_stop")
@@ -95,13 +102,26 @@ def test_gemini_ignores_other_provider_on_start_and_resume(tmp_path):
 
     async def turn(args, previous, model):
         events = []
+        row = {"guidance": [], "output": []}
+        guidance = Guidance(row)
+
+        def progress(kind, value):
+            if kind == "delta" and not previous and not any(k == "delta" for k, v in events):
+                guidance.add("synthetic follow-up")
+            events.append((kind, value))
+
         call = run_turn(
-            args, project, "synthetic question", previous, lambda k, v: events.append((k, v))
+            replace(args, guidance=guidance), project, "synthetic question", previous, progress
         )
         session, answer = await asyncio.wait_for(call, timeout=30)
         assert session and (not previous or session == previous)
         assert [v for k, v in events if k == "model"][0] == model
         assert answer == f"answer-{model}"
+        assert "".join(v for k, v in events if k == "delta") == answer * (1 if previous else 2)
+        if not previous:
+            assert not row["guidance"] and [item["text"] for item in row["output"]] == [
+                "synthetic follow-up"
+            ]
         return session
 
     with patch.dict(os.environ, env, clear=True), ThreadingHTTPServer((HOST, 0), Messages) as other:
@@ -129,5 +149,6 @@ def test_gemini_ignores_other_provider_on_start_and_resume(tmp_path):
         requests = (tmp_path / "gateway.jsonl").read_text().splitlines()
         assert [json.loads(line) for line in requests] == [
             ["gemini-4-hydrogen", True, False],
+            ["gemini-4-hydrogen", True, True],
             ["gemini-4-carbon", True, True],
         ]

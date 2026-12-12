@@ -441,10 +441,11 @@
 }
 .lf-tools {
   display: flex;
-  gap: 14px;
+  gap: 9px;
   align-items: center;
   margin-top: 12px;
   font-size: 12px;
+  container-type: inline-size;
 }
 .lf-config,
 .lf-send {
@@ -462,6 +463,28 @@
 }
 .lf-config span {
   color: #768796;
+}
+.lf-guide,
+.lf-permissions svg {
+  color: var(--accent);
+}
+.lf-permission-options {
+  --role: var(--accent);
+  --node: #192925;
+}
+.lf-permission-options label {
+  cursor: pointer;
+}
+.lf-permission-options input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.lf-permission-options label:has(:disabled) {
+  cursor: default;
+  opacity: 0.55;
+}
+.lf-permission-options label:has(:enabled):hover {
+  background: var(--hover);
 }
 .lf-transport {
   border-left: 1px solid #374550;
@@ -793,10 +816,56 @@
 .lf-progress time {
   font-variant-numeric: tabular-nums;
 }
-.lf-current .lf-agent {
-  color: var(--sub);
-  padding: 6px 10px;
+.lf-agent + .lf-agent {
+  margin-top: 22px;
+}
+.lf-agent[data-role="executor"] > h3:first-child {
+  color: var(--purple);
+}
+.lf-approval,
+.lf-queue {
+  padding: 14px 16px;
+  margin-top: 12px;
+  color: var(--text);
+  background: #141c23;
+  border: 1px solid #34454e;
+  border-radius: 10px;
+  line-height: 1.6;
   font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.lf-approval h3,
+.lf-approval-actions {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.lf-approval h3,
+.lf-queue strong {
+  font-size: 13px;
+  color: var(--accent);
+  margin: 0;
+}
+.lf-approval small {
+  color: var(--sub);
+}
+.lf-approval-task,
+.lf-queue > div {
+  max-height: 30dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  margin-top: 9px;
+  scrollbar-width: thin;
+}
+.lf-approval-actions {
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.lf-approval-actions .lf-action {
+  border: 1px solid #384855;
+}
+.lf-guidance {
+  margin-top: 18px;
 }
 .lf-spin {
   animation: lf-spin 1.3s linear infinite;
@@ -814,6 +883,7 @@
 }
 .lf-agent > h3:first-child {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   color: var(--accent);
@@ -1029,6 +1099,32 @@
 }
 .lf-content:not(.fresh) .lf-tools {
   margin-top: 5px;
+}
+@container (max-width: 565px) {
+  .lf-hint {
+    display: none;
+  }
+}
+@container (max-width: 465px) {
+  .lf-transport {
+    display: none;
+  }
+}
+@container (max-width: 370px) {
+  .lf-tools:has(.lf-guide) > .lf-config:not(.lf-guide, .lf-permissions) {
+    font-size: 0;
+    gap: 0;
+  }
+  .lf-config {
+    gap: 4px;
+    padding-inline: 5px;
+  }
+}
+@container (max-width: 285px) {
+  .lf-tools > .lf-config:not(.lf-guide) {
+    font-size: 0;
+    gap: 0;
+  }
 }
 @media (min-width: 851px) {
   .lf-collapsed .sidebar {

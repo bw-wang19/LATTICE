@@ -96,6 +96,10 @@ test("mobile progress follows the active runtime without restarting the turn clo
   page,
 }) => {
   await page.setViewportSize({ width: 360, height: 740 });
+  // Exercise the snapshot fallback used when a proxy closes the event stream.
+  await page.route("**/api/labflow/*/chats/*/events?*", (route) =>
+    route.fulfill({ status: 404 }),
+  );
   // Simulate a long turn and a delegated job without waiting an hour or
   // depending on how quickly the fixture executes a real delegation.
   await page.route("**/api/labflow/*/messages", async (route) => {
@@ -145,6 +149,147 @@ test("mobile progress follows the active runtime without restarting the turn clo
   await expect(progress).toBeInViewport({ ratio: 1 });
   await page.getByRole("button", { name: "停止本轮" }).click();
   await expect(timer).toHaveCount(0);
+});
+
+test("approval gates work and live role output stays ordered across reloads", async ({
+  page,
+}) => {
+  await page.goto("/#labflow");
+  const permission = page.getByRole("button", {
+    name: "权限设置",
+    exact: true,
+  });
+  await expect(permission).toContainText("自动派工");
+  await permission.click();
+  await page.getByRole("radio", { name: "每次确认" }).click();
+  await expect(permission).toContainText("每次确认");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  const approval = page.getByRole("region", { name: "派工确认" });
+  const output = page.locator("article.lf-agent");
+  const executor = page.locator('article.lf-agent[data-role="executor"]');
+  const events = page.waitForResponse((r) =>
+    r.url().includes("/events?started="),
+  );
+  await input.fill("流式运行示例");
+  await input.press("Enter");
+  expect((await events).headers()["content-type"]).toContain(
+    "application/x-ndjson",
+  );
+  await expect(approval).toContainText("将样例计数写入 result.csv");
+  await expect(approval).toContainText("保留样例原始数据");
+  await expect(output.locator("strong")).toHaveText("核对输入");
+  await expect(executor).toHaveCount(0);
+  await page.reload();
+  await expect(approval).toBeVisible();
+  await approval.getByRole("button", { name: "允许一次" }).click();
+  await expect(approval).toBeHidden();
+  await expect(executor.locator("strong")).toHaveText("统计样例");
+  await expect(executor).toContainText("中间输出");
+  await expect(page.getByRole("button", { name: "停止本轮" })).toBeVisible();
+  await expect(output.last()).toContainText("运行编号");
+  await expect(page.getByRole("button", { name: "停止本轮" })).toBeHidden();
+  async function checkOutput() {
+    await expect(output).toHaveCount(3);
+    await expect(output).toHaveText([
+      /Planner.*我先核对输入/s,
+      /Executor.*统计样例.*已生成样例计数表/s,
+      /Planner.*运行编号/s,
+    ]);
+    await expect(page.locator("body")).not.toContainText("offline-private");
+  }
+  await checkOutput();
+  await page.reload();
+  await checkOutput();
+});
+
+test("a denied request launches no worker and queued guidance resumes the same chat", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("/#labflow");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  const approval = page.getByRole("region", { name: "派工确认" });
+  const queue = page.getByRole("region", { name: "排队中的引导" });
+  await page.getByRole("button", { name: "权限设置", exact: true }).click();
+  await page.getByRole("radio", { name: "每次确认" }).click();
+  await input.fill("运行示例前确认");
+  await input.press("Enter");
+  await expect(approval).toBeVisible();
+  await input.fill("接下来只报告计数");
+  const guide = page.getByRole("button", { name: "追加引导" });
+  await expect(guide).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("button", { name: "停止本轮" })).toBeInViewport({
+    ratio: 1,
+  });
+  await guide.click();
+  await expect(input).toHaveValue("");
+  await expect(queue).toContainText("接下来只报告计数");
+  await page.reload();
+  await expect(queue).toContainText("接下来只报告计数");
+  await approval.getByRole("button", { name: "拒绝" }).click();
+  await expect(approval).toBeHidden();
+  const answers = page.locator('article[data-role="assistant"]');
+  await expect(answers.first()).toContainText("用户拒绝，未启动执行端");
+  await expect(answers.last()).toContainText(/已续接.*接下来只报告计数/s);
+  await expect(page.locator('article[data-role="executor"]')).toHaveCount(0);
+  await expect(queue).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "发送消息" })).toBeVisible();
+});
+
+test("stopping a turn marks queued guidance unsent and supports manual recovery", async ({
+  page,
+}) => {
+  await page.goto("/#labflow");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  await input.fill("请等待，稍后追加细节");
+  await input.press("Enter");
+  await expect(page.getByRole("button", { name: "停止本轮" })).toBeEnabled();
+  await input.fill("改用较小的样本");
+  await input.press("Enter");
+  await expect(
+    page.getByRole("region", { name: "排队中的引导" }),
+  ).toContainText("改用较小的样本");
+  await page.getByRole("button", { name: "停止本轮" }).click();
+  const stopped = page.locator(".lf-guidance");
+  await expect(stopped).toContainText("引导未送达");
+  await stopped.getByRole("button", { name: "放回输入框" }).click();
+  await expect(input).toHaveValue("改用较小的样本");
+});
+
+test("discussion only exposes journal history and persists without launching an executor", async ({
+  page,
+}) => {
+  await page.goto("/#labflow");
+  const permission = page.getByRole("button", {
+    name: "权限设置",
+    exact: true,
+  });
+  await permission.click();
+  await page.getByRole("radio", { name: "仅讨论" }).click();
+  await page.reload();
+  await expect(permission).toContainText("仅讨论");
+  const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
+  await input.fill("运行示例试试");
+  await input.press("Enter");
+  await expect(page.locator("article.lf-agent")).toContainText(
+    "已查阅记录，仅开放 history",
+  );
+  await expect(page.locator('article[data-role="executor"]')).toHaveCount(0);
+});
+
+test("legacy servers cannot silently accept unsupported permission modes", async ({
+  page,
+}) => {
+  await page.route("**/api/labflow/meta", async (route) => {
+    const response = await route.fetch();
+    const meta: Meta = await response.json();
+    delete meta.streaming;
+    await route.fulfill({ response, json: meta });
+  });
+  await page.goto("/#labflow");
+  await page.getByRole("button", { name: "权限设置", exact: true }).click();
+  await expect(page.getByRole("radio", { name: "每次确认" })).toBeDisabled();
+  await expect(page.getByRole("radio", { name: "仅讨论" })).toBeDisabled();
 });
 
 test("LabFlow switches workspaces without routing turns to the graph", async ({

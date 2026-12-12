@@ -17,7 +17,7 @@ def option(flag: str, args: list[str]) -> str:
     return args[args.index(flag) + 1]
 
 
-async def run_example(session: str) -> str:
+async def run_example(session: str, live: bool) -> str:
     from mcp.client import Client
     from mcp.client.stdio import StdioServerParameters
 
@@ -37,7 +37,7 @@ async def run_example(session: str) -> str:
         cwd=Path.cwd(),
         env={"LABFLOW_HOME": os.environ["LABFLOW_HOME"], "PATH": os.environ["PATH"]},
     )
-    async with Client(params, read_timeout_seconds=10) as client:
+    async with Client(params, read_timeout_seconds=30) as client:
 
         async def call(name, **kwargs):
             block = {
@@ -49,14 +49,25 @@ async def run_example(session: str) -> str:
             emit("assistant", session_id=session, message={"role": "assistant", "content": [block]})
             result = await client.call_tool(name, kwargs)
             if result.is_error:
+                if name == "delegate" and "未获用户授权" in result.content[0].text:
+                    return None
                 raise RuntimeError(result.content[0].text)
             return json.loads(result.content[0].text)
 
-        run = await call("delegate", title="离线示例", task="将样例计数写入 result.csv")
+        if option("--web-permission", args) == "read-only":
+            assert [tool.name for tool in (await client.list_tools()).tools] == ["history"]
+            await call("history")
+            return "已查阅记录，仅开放 history"
+        task = "将样例计数写入 result.csv"
+        if live:
+            task += "\n保留样例原始数据"
+        run = await call("delegate", title="离线示例", task=task)
+        if run is None:
+            return "用户拒绝，未启动执行端"
         review = await call(
             "review", review_id=run["review_id"], decision="accept", feedback="已核对样例计数"
         )
-        return review["run_id"]
+        return "运行编号 " + review["run_id"]
 
 
 def worker_report() -> str:
@@ -92,7 +103,17 @@ def app_server() -> None:
             )
         elif method == "turn/start":
             send(id=request["id"], result={"turn": {"id": "active"}})
-            item = {"type": "agentMessage", "text": worker_report()}
+            if "保留样例原始数据" in request["params"]["input"][0]["text"]:
+                scope = {"threadId": thread, "turnId": "active"}
+                send(
+                    method="item/reasoning/textDelta", params={**scope, "delta": "offline-private"}
+                )
+                send(
+                    method="item/agentMessage/delta",
+                    params={**scope, "itemId": "first", "delta": "正在**统计样例**"},
+                )
+                time.sleep(1.5)
+            item = {"type": "agentMessage", "id": "report", "text": worker_report()}
             send(
                 method="item/completed",
                 params={"threadId": thread, "turnId": "active", "item": item},
@@ -130,7 +151,15 @@ def main() -> None:
         continued = "（已续接）" if resume in sys.argv else ""
         answer = f"{label} 已回复{continued}：{question}"
         if not codex and "运行示例" in question:
-            answer += f"。运行编号 {asyncio.run(run_example(session))}"
+            live = "流式" in question
+            if live:
+                block = {"type": "text", "text": "我先**核对输入**。"}
+                emit(
+                    "assistant",
+                    session_id=session,
+                    message={"role": "assistant", "id": "preview", "content": [block]},
+                )
+            answer += "。" + asyncio.run(run_example(session, live))
 
     usage = {"input_tokens": 10, "output_tokens": 5}
     if codex:

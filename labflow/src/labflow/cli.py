@@ -42,8 +42,9 @@ def planner_command(
         executor=worker.id,
         effort=args.executor_effort,
     )
+    permission = getattr(args, "permission", "auto") if control else "auto"
     if control:
-        config["args"].extend(["--control", str(control)])
+        config["args"].extend(["--control", str(control), "--web-permission", permission])
     planner = PLANNER + f"\n当前执行端为 {worker.label}。"
     if worker.engine == "claude":
         planner += (
@@ -55,7 +56,11 @@ def planner_command(
         if preferences.is_file():
             planner += "\n个人偏好：\n" + preferences.read_text(encoding="utf-8")
     if headless:
-        planner += "\n网页中的用户只能看到你的回答。需要用户选择时直接在回答里列出问题和选项，不要尝试终端交互。"
+        planner += "\n网页按角色实时展示你和执行端的公开回复。需要用户选择时直接在回答里列出问题和选项，不要尝试终端交互。"
+    if permission == "read-only":
+        planner += "\n本轮仅讨论，可读取资料与 history，不可派工、修改文件或记录决策。"
+    elif permission == "ask":
+        planner += "\n每次派工、补交、答疑都会在网页上请求用户授权。拒绝后停止派工并向用户说明。"
     if profile.engine == "codex":
         from .codex_planner import codex_command
 
@@ -72,7 +77,9 @@ def planner_command(
             session_id=session_id,
         )
     allowed = ["mcp__labflow__history", "mcp__labflow__checkpoint"]
-    if not args.confirm or smoke:
+    if permission == "read-only":
+        allowed = ["mcp__labflow__history"]
+    elif not args.confirm or smoke:
         allowed.append("mcp__labflow__delegate")
         if not smoke:
             allowed.append("mcp__labflow__review")
@@ -115,6 +122,7 @@ def planner_command(
             "-p",
             "--output-format",
             "stream-json",
+            "--include-partial-messages",
             "--verbose",
             "--permission-mode",
             "dontAsk",

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { LoaderCircle, ShieldCheck } from "lucide-react";
 import { effortLabel, modelLabel } from "./api";
 import type { Chat, Profile } from "./api";
 
@@ -52,11 +52,15 @@ export function TurnStatus({
     <div className={`lf-progress ${role}`}>
       <div role="status" aria-label="本轮状态">
         <div className="lf-progress-stage">
-          <LoaderCircle size={15} className="lf-spin" aria-hidden />
+          {chat.approval ? (
+            <ShieldCheck size={15} aria-hidden />
+          ) : (
+            <LoaderCircle size={15} className="lf-spin" aria-hidden />
+          )}
           <strong>{role === "planner" ? "Planner" : "Executor"}</strong>
           <span>
             {chat.stage}
-            {chat.preview ? " · 回复预览" : ""}
+            {!chat.output && chat.preview ? " · 回复预览" : ""}
           </span>
         </div>
         <div className="lf-progress-detail">

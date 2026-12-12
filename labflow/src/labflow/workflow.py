@@ -194,6 +194,7 @@ class Journal:
         on_question: Callable[[str, list[dict]], Awaitable[list[str]]] | None = None,
         round_number: int = 1,
         executor: str = "codex",
+        on_output: Callable[[str], None] | None = None,
     ) -> dict:
         if not 1 <= len(title.strip()) <= 120 or not 1 <= len(task.strip()) <= 12000:
             raise ValueError("请提供简短标题（1–120 字）和完整任务（1–12000 字）。")
@@ -253,6 +254,12 @@ class Journal:
 
             runner = run_codex
             extra = {}
+            if on_output is not None:
+                extra["on_output"] = on_output
+                prompt += (
+                    "\n执行中可用简短的公开消息说明进度和中间结果，勿附原始日志、"
+                    "密钥、会话标识或内部推理。最终交付仍只用指定 JSON。"
+                )
             if executor != "codex":
                 from .claude_worker import run_claude
 

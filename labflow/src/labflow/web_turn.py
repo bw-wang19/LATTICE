@@ -7,11 +7,13 @@ import re
 import tempfile
 from pathlib import Path
 from typing import Callable
+from uuid import uuid4
 
 from .catalog import CODEX, GEMINI_MODELS, safe_model
 from .cli import planner_command
 from .codex import _read_lines, _stop, _uuid
 from .runtimes import planner_env, planner_profile
+from .turn_channel import listen, stop_bridge
 
 
 class PlannerError(RuntimeError):
@@ -99,12 +101,18 @@ def _tool(name: str, arguments) -> str:
 
 
 async def run_turn(
-    args, project: Path, text: str, session_id: str | None, progress: Callable[[str, str], None]
+    args, project: Path, text: str, session_id: str | None, progress: Callable
 ) -> tuple[str, str]:
     # Workers use their own process groups. Let the bridge stop its active
     # worker before terminating the planner process group.
     with tempfile.TemporaryDirectory(prefix="labflow-control-") as directory:
-        return await _run(args, project, text, session_id, progress, Path(directory))
+        control = Path(directory)
+        async with listen(control, progress):
+            if args.planner == "codex" and not os.getenv("LABFLOW_CODEX") and not args.codex:
+                from .codex_live import run_codex_live
+
+                return await run_codex_live(args, project, text, session_id, progress, control)
+            return await _run(args, project, text, session_id, progress, control)
 
 
 async def _run(args, project, text, session_id, progress, control):
@@ -113,6 +121,17 @@ async def _run(args, project, text, session_id, progress, control):
     cmd = planner_command(args, project, headless=True, session_id=session_id, control=control)
     profile = planner_profile(args)
     engine = profile.engine
+
+    # Explicit custom launchers keep their original one-prompt stdin contract.
+    guidance = getattr(args, "guidance", None)
+    duplex = (
+        engine == "claude"
+        and guidance is not None
+        and not os.getenv("LABFLOW_CLAUDE")
+        and (profile.id in ("claude", "claude-api") or profile.bundled)
+    )
+    if duplex:
+        cmd.extend(["--input-format", "stream-json", "--replay-user-messages"])
 
     def report_model(value):
         model = safe_model(value)
@@ -139,12 +158,43 @@ async def _run(args, project, text, session_id, progress, control):
 
     diagnostics = asyncio.create_task(_stderr_hint(process.stderr))
 
+    steering = None
+    in_flight = None
+    acknowledged = asyncio.Event()
+
+    async def send_user(key, content):
+        payload = dict(
+            type="user",
+            uuid=key,
+            session_id="",
+            parent_tool_use_id=None,
+            message=dict(role="user", content=content),
+        )
+        process.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode())
+        await process.stdin.drain()
+
+    async def steer():
+        nonlocal in_flight
+        while True:
+            key, content = await guidance.wait()
+            if process.stdin.is_closing():
+                return
+            acknowledged.clear()
+            in_flight = key
+            await send_user(key, content)
+            await acknowledged.wait()
+
     async def consume() -> tuple[str, str]:
+        nonlocal steering, in_flight
         native = answer = hint = ""
         finished = False
-        process.stdin.write(text.encode("utf-8"))
-        await process.stdin.drain()
-        process.stdin.close()
+        if duplex:
+            await send_user(str(uuid4()), text)
+            steering = asyncio.create_task(steer())
+        else:
+            process.stdin.write(text.encode("utf-8"))
+            await process.stdin.drain()
+            process.stdin.close()
         async for line in _read_lines(process.stdout):
             try:
                 event = json.loads(line)
@@ -183,10 +233,29 @@ async def _run(args, project, text, session_id, progress, control):
                 elif kind == "system" and event.get("subtype") == "api_retry":
                     progress("retry", _retry_stage(event))
                 elif kind == "user":
+                    if in_flight and event.get("uuid") == in_flight and event.get("isReplay", True):
+                        guidance.accepted(in_flight)
+                        in_flight = None
+                        acknowledged.set()
+                        finished = False
                     progress("ready", "")
+                elif kind == "stream_event" and not event.get("parent_tool_use_id"):
+                    packet = event.get("event", {})
+                    subtype = packet.get("type")
+                    if subtype == "message_start":
+                        report_model(packet.get("message", {}).get("model"))
+                    elif (
+                        subtype == "content_block_start"
+                        and packet.get("content_block", {}).get("type") == "text"
+                    ):
+                        progress("boundary", "")
+                    elif subtype == "content_block_delta":
+                        delta = packet.get("delta", {})
+                        if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                            progress("delta", delta["text"])
                 elif kind == "assistant" and event.get("error"):
                     hint = _diagnose((event.get("error"), event.get("message"))) or hint
-                elif kind == "assistant":
+                elif kind == "assistant" and not event.get("parent_tool_use_id"):
                     report_model(event["message"].get("model"))
                     for block in event["message"]["content"]:
                         if block.get("type") == "tool_use":
@@ -205,6 +274,10 @@ async def _run(args, project, text, session_id, progress, control):
                         None,
                     )
                     answer = event.get("result") or ""
+                    if duplex:
+                        # Claude Code drains input queued during the request
+                        # before exiting. Keep reading replay ACKs and results.
+                        process.stdin.close()
                     if not finished:
                         hint = _diagnose((answer, event.get("errors"))) or hint
             if sid:
@@ -233,14 +306,13 @@ async def _run(args, project, text, session_id, progress, control):
         return await asyncio.wait_for(consume(), args.minutes * 60 + 120)
     except BaseException:
         try:
-            (control / "stop").touch()
-            for _ in range(30):
-                if not (control / "listening").exists():
-                    break
-                await asyncio.sleep(0.05)
+            await stop_bridge(control)
         finally:
             await _stop(process)
         raise
     finally:
+        if steering:
+            steering.cancel()
+            await asyncio.gather(steering, return_exceptions=True)
         diagnostics.cancel()
         await asyncio.gather(diagnostics, return_exceptions=True)

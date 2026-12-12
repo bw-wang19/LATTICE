@@ -16,6 +16,8 @@ import {
   MessageSquare,
   PanelLeft,
   Search,
+  SendHorizontal,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   X,
@@ -38,6 +40,8 @@ import { Popover } from "./Popover";
 import { Records, date } from "./Records";
 import { RuntimePicker } from "./RuntimePicker";
 import { TurnStatus } from "./TurnStatus";
+import { ApprovalRequest, permissionLabel, Permissions } from "./Permissions";
+import { followProgress } from "./progress";
 import {
   defaultConfig,
   effortsFor,
@@ -46,7 +50,15 @@ import {
   remember,
   request,
 } from "./api";
-import type { Chat, Config, Meta, Overview, Project, Run } from "./api";
+import type {
+  Chat,
+  Config,
+  Meta,
+  Overview,
+  Project,
+  Run,
+  TurnOutput,
+} from "./api";
 import "./labflow.css";
 
 const suggestions = [
@@ -69,15 +81,13 @@ const suggestions = [
 function errorText(e: unknown) {
   return e instanceof Error ? e.message : "无法连接工作台";
 }
-type Panel = "planner" | "executor" | "settings" | "records" | null;
-const progressFields = [
-  "stage",
-  "preview",
-  "started",
-  "active_role",
-  "active_model",
-  "active_effort",
-] as const;
+type Panel =
+  | "planner"
+  | "executor"
+  | "settings"
+  | "permissions"
+  | "records"
+  | null;
 function initialConfig(project: string, meta: Meta) {
   const cfg = {
     ...defaultConfig,
@@ -183,6 +193,8 @@ function Workspace({
     updateDraft(value);
   }
   const [busy, setBusy] = useState(false);
+  const [submitting, setSubmitting] = useState<Set<string>>(new Set());
+  const guiding = submitting.has(draftKey);
   const [demo, setDemo] = useState<Run>();
   const navigation = useRef(0);
   const listing = useRef(0);
@@ -202,12 +214,21 @@ function Workspace({
     !!draft.trim() &&
     !pending &&
     !loading &&
+    !guiding &&
+    (meta.streaming || config.permission === "auto") &&
     !meta.profiles.some(
-      (p) => (config.executor === p.id || config.planner === p.id) && p.problem,
+      (p) =>
+        (config.planner === p.id ||
+          (config.permission !== "read-only" && config.executor === p.id)) &&
+        p.problem,
     );
   const visible = list.chats
     .filter((c) => c.title.toLowerCase().includes(query.trim().toLowerCase()))
-    .map((c) => (chat && c.id === chat.id ? chat : c));
+    .map((c) =>
+      chat && c.id === chat.id
+        ? { ...chat, pending_approval: !!chat.approval }
+        : c,
+    );
   const refresh = useCallback(async () => {
     if (!pid) return empty;
     const ticket = ++listing.current;
@@ -286,40 +307,32 @@ function Workspace({
   useEffect(() => {
     if (!active || !chat || navigating) return;
     const ticket = navigation.current;
-    let alive = true;
-    const current = () => alive && navigation.current === ticket;
-    let timeout = 0;
-    const poll = async () => {
-      try {
-        const row = await request<Chat>(
-          pid + "/chats/" + chat.id + "?progress=1",
-        );
-        if (!current()) return;
-        setChat((previous) => {
-          if (previous?.id !== row.id || previous.state !== "running")
-            return previous;
-          if (row.state !== "running") return row;
-          // The timer ticks locally. An unchanged poll should not rerender history.
-          return progressFields.every((key) => previous[key] === row[key])
-            ? previous
-            : { ...previous, ...row };
-        });
-        setError("");
-        if (row.state !== "running") {
-          await refresh();
-          return;
+    return followProgress(
+      pid + "/chats/" + chat.id,
+      chat,
+      !!meta.streaming,
+      (row) => {
+        if (navigation.current !== ticket) return;
+        setChat(row);
+        if (row.state !== "running" || row.started !== chat.started) {
+          void refresh().catch((e) => {
+            if (navigation.current === ticket) setError(errorText(e));
+          });
         }
-      } catch (e) {
-        if (current()) setError(errorText(e));
-      }
-      if (current()) timeout = window.setTimeout(poll, 1100);
-    };
-    timeout = window.setTimeout(poll, 450);
-    return () => {
-      alive = false;
-      clearTimeout(timeout);
-    };
-  }, [active, chat?.id, navigating, pid, refresh]);
+      },
+      (e) => {
+        if (navigation.current === ticket) setError(errorText(e));
+      },
+    );
+  }, [
+    active,
+    chat?.id,
+    chat?.started,
+    meta.streaming,
+    navigating,
+    pid,
+    refresh,
+  ]);
   useEffect(() => {
     const close = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -347,6 +360,9 @@ function Workspace({
     chat?.messages.length,
     chat?.stage,
     chat?.preview,
+    chat?.output,
+    chat?.guidance,
+    chat?.approval,
     pending,
     demo,
   ]);
@@ -376,6 +392,7 @@ function Workspace({
       const legacy = !meta.profiles[0]?.models;
       const row = await request<Chat>(pid + "/messages", {
         ...config,
+        permission: meta.streaming ? config.permission : undefined,
         planner_effort: legacy ? undefined : config.planner_effort,
         executor_effort: legacy ? undefined : config.executor_effort,
         text: draft,
@@ -391,6 +408,40 @@ function Workspace({
       setError(errorText(e));
     } finally {
       setBusy(false);
+    }
+  }
+  async function guide() {
+    if (
+      !active ||
+      !chat?.started ||
+      !meta.streaming ||
+      navigating ||
+      guiding ||
+      !draft.trim()
+    )
+      return;
+    const ticket = navigation.current;
+    setSubmitting((prev) => new Set(prev).add(draftKey));
+    setError("");
+    setPanel(null);
+    sticky.current = true;
+    try {
+      await request(pid + "/chats/" + chat.id + "/guidance", {
+        started: chat.started,
+        text: draft,
+      });
+      if (drafts.get(draftKey) === draft) {
+        drafts.delete(draftKey);
+        if (navigation.current === ticket) updateDraft("");
+      }
+    } catch (e) {
+      if (navigation.current === ticket) setError(errorText(e));
+    } finally {
+      setSubmitting((prev) => {
+        const next = new Set(prev);
+        next.delete(draftKey);
+        return next;
+      });
     }
   }
   async function stop() {
@@ -420,8 +471,57 @@ function Workspace({
     }
   }
   const noHistory = !chat && !loading;
-  const turns = chat?.messages.filter((m) => m.role === "user").length || 0;
+  const turns =
+    chat?.messages.filter((m) => m.role === "user" && !m.guidance).length || 0;
+  const guideable = active && meta.streaming && !!chat.started;
   let turn = 0;
+  function message(m: TurnOutput, i: number, live = false) {
+    if (m.role === "user") {
+      const guidance = live || m.guidance;
+      return (
+        <div className={"lf-user" + (guidance ? " lf-guidance" : "")} key={i}>
+          <div className="lf-turn-label">
+            {guidance ? (
+              "YOU · 追加引导"
+            ) : (
+              <>
+                <span>{String(++turn).padStart(2, "0")}</span>YOU
+              </>
+            )}
+          </div>
+          <div className="lf-question">{m.text}</div>
+          {m.error && (
+            <small>
+              {m.error}
+              {!active && !navigating && !draft && (
+                <button
+                  className="lf-restore"
+                  onClick={() => {
+                    setDraft(m.text);
+                    input.current?.focus();
+                  }}
+                >
+                  放回输入框
+                </button>
+              )}
+            </small>
+          )}
+        </div>
+      );
+    }
+    const runtime = (chat?.config ?? config)[
+      m.role === "assistant" ? "planner" : "executor"
+    ];
+    return (
+      <Answer
+        key={i}
+        text={m.text}
+        role={m.role}
+        name={m.name || label(runtime) || runtime}
+        intermediate={m.intermediate}
+      />
+    );
+  }
   return (
     <div className={"lf" + (collapsed ? " lf-collapsed" : "")}>
       {navOpen && (
@@ -508,7 +608,9 @@ function Workspace({
               onClick={() => void open(row.id)}
               title={row.title}
             >
-              {row.state === "running" ? (
+              {row.pending_approval ? (
+                <ShieldCheck size={15} />
+              ) : row.state === "running" ? (
                 <LoaderCircle size={15} className="lf-spin" aria-hidden />
               ) : (
                 <MessageSquare size={15} />
@@ -517,13 +619,15 @@ function Workspace({
                 <strong>{row.title}</strong>
                 <small>
                   {label(row.config.planner)} ·{" "}
-                  {row.state === "running"
-                    ? "运行中"
-                    : row.state === "stopped"
-                      ? "已停止"
-                      : row.state === "error"
-                        ? "出错"
-                        : date(row.updated)}
+                  {row.pending_approval
+                    ? "待确认"
+                    : row.state === "running"
+                      ? "运行中"
+                      : row.state === "stopped"
+                        ? "已停止"
+                        : row.state === "error"
+                          ? "出错"
+                          : date(row.updated)}
                 </small>
               </span>
               {row.id === chat?.id && <span className="active-dot" />}
@@ -655,47 +759,37 @@ function Workspace({
               }}
             >
               <div className="lf-column">
-                {chat.messages.map((m, i) =>
-                  m.role === "user" ? (
-                    <div className="lf-user" key={i}>
-                      <div className="lf-turn-label">
-                        <span>{String(++turn).padStart(2, "0")}</span>YOU
-                      </div>
-                      <div className="lf-question">{m.text}</div>
-                      {m.error && (
-                        <small>
-                          {m.error}
-                          {!active && !navigating && !draft && (
-                            <button
-                              className="lf-restore"
-                              onClick={() => {
-                                setDraft(m.text);
-                                input.current?.focus();
-                              }}
-                            >
-                              放回输入框
-                            </button>
-                          )}
-                        </small>
-                      )}
-                    </div>
-                  ) : (
-                    <Answer
-                      key={i}
-                      text={m.text}
-                      name={label(chat.config.planner)}
-                    />
-                  ),
-                )}
+                {chat.messages.map((m, i) => message(m, i))}
                 {active && (
                   <div className="lf-current">
+                    {chat.output
+                      ? chat.output.map((m, i) => message(m, i, true))
+                      : chat.preview && (
+                          <Answer
+                            text={chat.preview}
+                            role="assistant"
+                            name={label(chat.config.planner)}
+                          />
+                        )}
                     <TurnStatus chat={chat} profiles={meta.profiles} />
-                    {chat.preview && (
-                      <div className="lf-agent">
-                        <ResearchMarkdown disallowedElements={["img"]}>
-                          {chat.preview}
-                        </ResearchMarkdown>
-                      </div>
+                    {chat.approval && (
+                      <ApprovalRequest
+                        key={chat.approval.id}
+                        path={pid + "/chats/" + chat.id}
+                        approval={chat.approval}
+                        executor={
+                          label(chat.config.executor) || chat.config.executor
+                        }
+                        project={project?.path || ""}
+                      />
+                    )}
+                    {!!chat.guidance?.length && (
+                      <section className="lf-queue" aria-label="排队中的引导">
+                        <strong>引导已排队 · 等待转交 Planner</strong>
+                        {chat.guidance.map((item) => (
+                          <div key={item.id}>{item.text}</div>
+                        ))}
+                      </section>
                     )}
                   </div>
                 )}
@@ -765,15 +859,17 @@ function Workspace({
                   <div className="lf-editor">
                     <textarea
                       ref={input}
-                      readOnly={busy}
+                      readOnly={busy || guiding}
                       aria-label="发送给 Planner 的消息"
                       rows={noHistory ? 3 : 2}
                       placeholder={
-                        active
-                          ? "本轮仍在进行，可以先写下一个问题…"
-                          : noHistory
-                            ? "写下研究问题、假设，或一项想验证的实验…"
-                            : "继续和 Planner 讨论…"
+                        guideable
+                          ? "补充要求，按 Enter 追加引导给 Planner…"
+                          : active
+                            ? "本轮仍在进行，可以先写下一个问题…"
+                            : noHistory
+                              ? "写下研究问题、假设，或一项想验证的实验…"
+                              : "继续和 Planner 讨论…"
                       }
                       maxLength={40000}
                       value={draft}
@@ -786,11 +882,23 @@ function Workspace({
                           !e.nativeEvent.isComposing
                         ) {
                           e.preventDefault();
-                          void send();
+                          if (guideable) void guide();
+                          else void send();
                         }
                       }}
                     />
                     <div className="lf-tools">
+                      <Permissions
+                        config={config}
+                        open={panel === "permissions"}
+                        disabled={pending}
+                        supported={!!meta.streaming}
+                        toggle={() => toggle("permissions")}
+                        onChange={(permission) => {
+                          change({ ...config, permission });
+                          setPanel(null);
+                        }}
+                      />
                       <button
                         className="lf-config"
                         onClick={() => toggle("settings")}
@@ -816,6 +924,14 @@ function Workspace({
                               <X size={15} />
                             </button>
                           </div>
+                          <button
+                            className="lf-option"
+                            onClick={() => setPanel("permissions")}
+                          >
+                            <ShieldCheck size={15} />
+                            权限设置 · {permissionLabel(config.permission)}
+                            <ChevronRight size={15} />
+                          </button>
                           <label className="lf-field">
                             沟通轮数
                             <input
@@ -910,7 +1026,24 @@ function Workspace({
                         <span className="lf-transport">执行端仅可读写文件</span>
                       )}
                       <div className="lf-spacer" />
-                      <span className="lf-hint">Shift + Enter 换行</span>
+                      {guideable && !!draft.trim() ? (
+                        <button
+                          className="lf-config lf-guide"
+                          aria-label="追加引导"
+                          onClick={() => void guide()}
+                          disabled={navigating || guiding}
+                          title="转交 Planner。运行时不支持中途引导时，当前回复结束后自动续发。"
+                        >
+                          {guiding ? (
+                            <LoaderCircle size={15} className="lf-spin" />
+                          ) : (
+                            <SendHorizontal size={15} />
+                          )}
+                          追加引导
+                        </button>
+                      ) : (
+                        <span className="lf-hint">Shift + Enter 换行</span>
+                      )}
                       {active ? (
                         <button
                           className="lf-send"
@@ -1015,16 +1148,26 @@ function Workspace({
 const Answer = memo(function Answer({
   text,
   name,
+  role,
+  intermediate,
 }: {
   text: string;
   name?: string;
+  role: "assistant" | "executor";
+  intermediate?: boolean;
 }) {
+  const executor = role === "executor";
   return (
-    <article className="lf-agent">
+    <article className="lf-agent" data-role={role}>
       <h3>
-        <RoleMark role="planner" size={18} />
-        {name}
-        <span>Planner</span>
+        <RoleMark role={executor ? "executor" : "planner"} size={18} />
+        {executor ? "Executor" : "Planner"}
+        <span>{name}</span>
+        {executor ? (
+          <span>中间输出 · 未验收</span>
+        ) : (
+          intermediate && <span>中间输出</span>
+        )}
       </h3>
       <ResearchMarkdown
         disallowedElements={["img"]}

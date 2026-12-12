@@ -10,6 +10,7 @@ from itertools import count
 from pathlib import Path
 
 from .codex import _stop, _uuid, worker_env
+from .worker_stream import WorkerStream
 
 _DECLINE = {
     "item/commandExecution/requestApproval": {"decision": "decline"},
@@ -112,8 +113,11 @@ async def _call(process, number: int, method: str, **params) -> dict:
             return msg["result"]
 
 
-async def _turn(process, thread_id, turn_id, on_question) -> tuple[str, dict]:
+async def _turn(
+    process, thread_id, turn_id, on_question, stream: WorkerStream | None = None
+) -> tuple[str, dict]:
     report, usage = "", {}
+    private = set()
     pending = deque()
     seen = set()
     steers = set()
@@ -186,17 +190,24 @@ async def _turn(process, thread_id, turn_id, on_question) -> tuple[str, dict]:
                 return report, usage
             elif params.get("turnId") != turn_id:
                 continue
+            elif stream and method == "item/started":
+                item = params["item"]
+                if item.get("delivery") == "async" or item.get("questions"):
+                    private.add(item["id"])
+            elif stream and method == "item/agentMessage/delta":
+                if params["itemId"] not in private:
+                    stream.text(params["itemId"], params["delta"], delta=True)
             elif method == "item/completed" and params["item"]["type"] == "agentMessage":
                 item = params["item"]
                 if item.get("questions"):
                     if item["id"] not in seen:
                         seen.add(item["id"])
                         pending.append((None, _questions(item, asynchronous=True)))
-                elif item.get("delivery") != "async" and item.get("phase") in (
-                    None,
-                    "final_answer",
-                ):
-                    report = item["text"]
+                elif item.get("delivery") != "async":
+                    if stream and item.get("id") not in private:
+                        stream.text(item.get("id"), item["text"])
+                    if item.get("phase") in (None, "final_answer"):
+                        report = item["text"]
             elif method == "thread/tokenUsage/updated":
                 total = params["tokenUsage"]["total"]
                 usage = {name: total[k] for k, name in _USAGE.items() if type(total.get(k)) is int}
@@ -241,6 +252,7 @@ async def run_appserver(
     thread_id: str | None = None,
     on_thread: Callable[[str], None] | None = None,
     on_question: Callable[[list[dict]], Awaitable[list[str]]],
+    on_output: Callable[[str], None] | None = None,
 ) -> dict:
     """Start or resume a thread. The turn budget includes waiting for answers."""
     project, folder = project.resolve(), folder.resolve()
@@ -312,7 +324,8 @@ async def run_appserver(
         turn_id = response["turn"]["id"]
         if not isinstance(turn_id, str) or not turn_id:
             raise ValueError
-        report, usage = await _turn(process, session, turn_id, on_question)
+        stream = WorkerStream(on_output) if on_output else None
+        report, usage = await _turn(process, session, turn_id, on_question, stream)
         return session, report, usage
 
     finished = False

@@ -78,6 +78,12 @@ def parse(argv=None):
     )
     parser.add_argument("--resume", action="store_true", help="从规划端的会话列表恢复讨论")
     parser.add_argument("--worker-command", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--web-permission",
+        choices=("auto", "ask", "read-only"),
+        default="auto",
+        help=argparse.SUPPRESS,
+    )
     parser.add_argument("--control", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--single", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--port", type=int, default=8077, help="ui 的本地端口")
@@ -158,6 +164,7 @@ def main():
                 args.transport,
                 executor=args.executor,
                 control=args.control,
+                permission=args.web_permission,
                 effort=args.executor_effort,
             )
     except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as exc:

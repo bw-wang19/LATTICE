@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .codex import _read_lines, _stop, _uuid
+from .worker_stream import WorkerStream
 
 _LIMITS = (
     "本轮只可在当前项目内检查和编辑文件，不能执行命令、运行测试或启动实验。"
@@ -44,12 +45,78 @@ def _environment(api: bool) -> dict[str, str]:
     return env
 
 
+class _ClaudeMessages:
+    """Claude emits partial events, then an assistant snapshot for each block."""
+
+    def __init__(self, stream: WorkerStream):
+        self.stream = stream
+        self.message = ""
+        self.index = 0
+        self.structured = set()
+
+    def event(self, event: dict):
+        if event.get("error") or event.get("parent_tool_use_id"):
+            return
+        if event["type"] == "assistant":
+            message = event.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                return
+            content = message["content"]
+            mid = message.get("id", self.message)
+            for index, block in enumerate(content):
+                if not isinstance(block, dict):
+                    continue
+                # A single-block snapshot can follow e.g. thinking at index 0.
+                if len(content) == 1 and mid == self.message:
+                    index = self.index
+                key = f"{mid}/{index}"
+                if block.get("type") == "text":
+                    self.stream.text(key, block.get("text"))
+                elif _structured(block) and isinstance(block.get("input"), dict):
+                    self.stream.text(key, json.dumps(block["input"], ensure_ascii=False))
+            return
+        data = event.get("event")
+        if not isinstance(data, dict):
+            return
+        kind = data.get("type")
+        if kind == "message_start" and isinstance(data.get("message"), dict):
+            self.message = data["message"].get("id", "")
+            self.structured.clear()
+            self.index = 0
+        elif kind in ("content_block_start", "content_block_delta"):
+            self.index = data.get("index", 0)
+            key = f"{self.message}/{self.index}"
+            if kind == "content_block_start":
+                block = data.get("content_block", {})
+                if not isinstance(block, dict):
+                    return
+                if _structured(block):
+                    self.structured.add(key)
+                elif block.get("type") == "text":
+                    self.stream.text(key, block.get("text"), delta=True)
+            else:
+                delta = data.get("delta", {})
+                if not isinstance(delta, dict):
+                    return
+                if delta.get("type") == "text_delta":
+                    self.stream.text(key, delta.get("text"), delta=True)
+                elif delta.get("type") == "input_json_delta" and key in self.structured:
+                    self.stream.text(key, delta.get("partial_json"), delta=True, structured=True)
+
+
+def _structured(block: dict) -> bool:
+    # Only Claude's final schema tool carries report fields, never other tool inputs.
+    return block.get("type") == "tool_use" and block.get("name") == "StructuredOutput"
+
+
 async def _result(
     process: asyncio.subprocess.Process,
     thread_id: str | None,
     on_thread: Callable[[str], None] | None,
+    stream: WorkerStream | None = None,
 ) -> tuple[str, dict]:
     session, result = None, None
+    messages = _ClaudeMessages(stream) if stream else None
     async for line in _read_lines(process.stdout):
         try:
             event = json.loads(line)
@@ -58,6 +125,11 @@ async def _result(
         if not isinstance(event, dict):
             continue
         kind = event.get("type")
+        if messages and kind in ("stream_event", "assistant"):
+            expected = session or thread_id
+            if event.get("session_id", expected) == expected:
+                messages.event(event)
+            continue
         if kind == "result":
             result = event
         elif kind != "system" or event.get("subtype") != "init":
@@ -99,6 +171,7 @@ async def run_claude(
     thread_id: str | None = None,
     on_thread: Callable[[str], None] | None = None,
     api: bool = False,
+    on_output: Callable[[str], None] | None = None,
 ) -> dict:
     """Run or resume a Claude Code session and save only its structured report."""
     project, folder = project.resolve(), folder.resolve()
@@ -127,6 +200,9 @@ async def run_claude(
         "--append-system-prompt",
         _LIMITS,
     ]
+    stream = WorkerStream(on_output) if on_output else None
+    if stream:
+        argv.append("--include-partial-messages")
     if api:
         # --bare skips keychain/OAuth and narrows file tools to Read and Edit.
         argv.append("--bare")
@@ -162,7 +238,9 @@ async def run_claude(
         ) from None
 
     try:
-        session, event = await asyncio.wait_for(_result(process, thread_id, on_thread), timeout)
+        session, event = await asyncio.wait_for(
+            _result(process, thread_id, on_thread, stream), timeout
+        )
     except BaseException as exc:
         # Drain pending output so a full pipe cannot block process.wait() on cancellation.
         async def drain():
@@ -189,6 +267,8 @@ async def run_claude(
             "Claude Code 未返回有效的 JSON 对象，请检查模型对结构化输出的支持。"
         ) from None
 
+    if stream:
+        stream.report(report)
     usage = event.get("usage")
     tokens = {k: v for k, v in usage.items() if type(v) is int} if isinstance(usage, dict) else {}
     return {"report": report, "thread_id": session, "usage": tokens}

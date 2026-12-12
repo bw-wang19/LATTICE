@@ -1,4 +1,4 @@
-"""Run one bounded Codex CLI turn, forwarding only its structured result."""
+"""Run one bounded Codex CLI turn with optional public message previews."""
 
 import asyncio
 import json
@@ -9,6 +9,8 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from uuid import UUID
+
+from .worker_stream import WorkerStream
 
 
 def worker_env() -> dict[str, str]:
@@ -68,6 +70,7 @@ async def run_codex(
     effort: str | None = None,
     thread_id: str | None = None,
     on_thread: Callable[[str], None] | None = None,
+    on_output: Callable[[str], None] | None = None,
 ) -> dict:
     """Run or resume a turn. The caller owns the private folder and schema."""
     project, folder = project.resolve(), folder.resolve()
@@ -124,6 +127,7 @@ async def run_codex(
         raise RuntimeError("无法启动 Codex，请检查 CLI 路径、项目目录和任务目录权限。") from None
 
     usage = {}
+    preview = WorkerStream(on_output) if on_output else None
     failed = False
     hint = "请检查 Codex 配置、网络和模型权限。"
 
@@ -139,9 +143,22 @@ async def run_codex(
                     continue
                 kind = event.get("type")
                 if kind == "thread.started":
-                    thread_id = _uuid(event.get("thread_id")) or thread_id
+                    current = _uuid(event.get("thread_id")) or thread_id
+                    if thread_id and current != thread_id:
+                        raise RuntimeError("Codex 返回了不匹配的会话 UUID。")
+                    thread_id = current
                     if thread_id and on_thread:
                         on_thread(thread_id)
+                if preview and kind in ("item.started", "item.updated", "item.completed"):
+                    item = event.get("item")
+                    if (
+                        isinstance(item, dict)
+                        and item.get("type") == "agent_message"
+                        and item.get("delivery") != "async"
+                        and not item.get("questions")
+                        and event.get("thread_id", thread_id) == thread_id
+                    ):
+                        preview.text(item.get("id"), item.get("text"))
                 if kind == "turn.completed" and isinstance(event.get("usage"), dict):
                     usage = {k: v for k, v in event["usage"].items() if type(v) is int}
                 if kind == "turn.failed":
@@ -185,4 +202,6 @@ async def run_codex(
             raise ValueError
     except (OSError, ValueError, RecursionError):
         raise RuntimeError("Codex 未返回有效的 JSON 对象，请检查输出格式和模型支持。") from None
+    if preview:
+        preview.report(report)
     return {"report": report, "thread_id": thread_id, "usage": usage}

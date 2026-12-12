@@ -590,3 +590,146 @@ def test_retry_status_replaces_thinking_without_exposing_raw_error(client, proje
     assert row["active_model"] == "gemini-4-hydrogen"
     assert "private-error" not in str(row)
     assert client.post(url + "/stop").json()["state"] == "stopped"
+
+
+def wait_for(client, path, predicate):
+    deadline = time.monotonic() + 6
+    while True:
+        state = client.get(path).json()
+        if predicate(state):
+            return state
+        assert state["state"] == "running" and time.monotonic() < deadline, state
+        time.sleep(0.01)
+
+
+def test_live_events_only_include_public_deltas_and_preserve_order(client, projects, monkeypatch):
+    project = projects[0]
+
+    async def runtime(args, root, text, session, progress):
+        progress("delta", "先")
+        await asyncio.sleep(0.11)
+        progress("delta", "分析")
+        await asyncio.sleep(0.11)
+        progress("text", "先分析")
+        progress("tool", "delegate")
+        progress("worker", "现场结果")
+        await asyncio.sleep(0.11)
+        progress("worker", "是 3")
+        await asyncio.sleep(0.11)
+        progress("ready", "")
+        progress("delta", "核对完成")
+        return "private-native-id", "核对完成"
+
+    monkeypatch.setattr(web, "run_turn", runtime)
+    assert client.get("/meta").json()["streaming"]
+    start = send(client, project).json()
+    path = f"{endpoint(project)}/chats/{start['id']}"
+    response = client.get(path + "/events", params={"started": start["started"]})
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    assert "private-native-id" not in response.text and "first private turn" not in response.text
+    patches = [json.loads(line) for line in response.iter_lines()]
+    assert patches[0]["state"] == "running" and patches[-1]["state"] == "idle"
+    appends = [p["append"] for p in patches if "append" in p]
+    assert dict(role="assistant", text="分析") in appends
+    assert dict(role="executor", text="是 3") in appends
+    history = client.get(path).json()["messages"]
+    assert [m["text"] for m in history] == [MESSAGE["text"], "先分析", "现场结果是 3", "核对完成"]
+    assert history[1]["intermediate"] and history[2]["intermediate"]
+    assert not history[3].get("intermediate")
+
+
+def test_approval_bound_to_chat_turn_and_one_decision(client, projects, monkeypatch):
+    project = projects[0]
+
+    async def runtime(args, root, text, session, progress):
+        for label in ("派工", "补交"):
+            future = progress("approval", dict(title=label, task=text))
+            if not await future:
+                return "native", "用户拒绝"
+        return "native", "任务完成"
+
+    monkeypatch.setattr(web, "run_turn", runtime)
+    paths = [
+        f"{endpoint(project)}/chats/{send(client, project, permission='ask').json()['id']}"
+        for _ in range(2)
+    ]
+    path, other = paths
+    row = wait_for(client, path, lambda r: r["approval"])
+    assert client.get(endpoint(project) + "/workspace").json()["chats"][0]["pending_approval"]
+    url = path + "/approval"
+    allow = dict(id=row["approval"]["id"], allow=True)
+    assert client.post(url, json={**allow, "allow": "false"}).status_code == 422
+    assert client.post(other + "/approval", json=allow).status_code == 409
+    assert client.post(url, json=allow).status_code == 200
+    next_row = wait_for(client, path, lambda r: r["approval"])
+    assert next_row["approval"]["title"] == "补交"
+    assert client.post(url, json=allow).status_code == 409
+    assert (
+        client.post(url, json=dict(id=next_row["approval"]["id"], allow=False)).status_code == 200
+    )
+    assert chat(client, project, row["id"])["messages"][-1]["text"] == "用户拒绝"
+    assert client.post(other + "/stop").json()["approval"] is None
+    assert not any(
+        c["pending_approval"] for c in client.get(endpoint(project) + "/workspace").json()["chats"]
+    )
+
+
+def test_discussion_does_not_require_worker_and_permissions_are_strict(client, projects):
+    project = projects[0]
+    del os.environ["ANTHROPIC_API_KEY"]
+    assert send(client, project, permission="ignore").status_code == 422
+    first = send(client, project, permission="read-only", executor="claude-api").json()
+    assert chat(client, project, first["id"])["state"] == "idle"
+    args = calls(project)[0]["args"]
+    tools = args[args.index("--allowedTools") + 1].split(",")
+    assert {t for t in tools if t.startswith("mcp__")} == {"mcp__labflow__history"}
+    assert "--include-partial-messages" in args
+    assert (
+        send(
+            client, project, chat_id=first["id"], permission="ask", executor="claude-api"
+        ).status_code
+        == 400
+    )
+
+
+def test_steering_ack_and_fallback_are_mutually_exclusive(client, projects, monkeypatch):
+    project = projects[0]
+    prompts = []
+
+    async def runtime(args, root, text, session, progress):
+        prompts.append((text, session))
+        if not session:
+            progress("delta", "分析中")
+            key, _ = await args.guidance.wait()
+            args.guidance.accepted(key)
+            await args.guidance.wait()
+            progress("text", "已调整")
+            return "native", "已调整"
+        return "native", "已续发"
+
+    monkeypatch.setattr(web, "run_turn", runtime)
+    start = send(client, project).json()
+    path = f"{endpoint(project)}/chats/{start['id']}"
+    url = path + "/guidance"
+
+    def guide(text, started=start["started"]):
+        return client.post(url, json=dict(started=started, text=text)).status_code
+
+    assert guide("不该串到新对话", "stale") == 409
+    assert guide(" ") == 422
+    assert guide("中途修改") == 200
+    live = wait_for(client, path, lambda r: len(r["output"]) > 1)
+    assert live["output"][-1]["role"] == "user" and not live["guidance"]
+    assert guide("排队") == 200
+    history = chat(client, project, start["id"])["messages"]
+    assert prompts == [(MESSAGE["text"], None), ("排队", "native")]
+    assert [m["text"] for m in history] == [
+        MESSAGE["text"],
+        "分析中",
+        "中途修改",
+        "已调整",
+        "排队",
+        "已续发",
+    ]
+    assert history[2]["guidance"]
+    assert guide("已经结束") == 409

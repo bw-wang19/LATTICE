@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -19,13 +20,14 @@ from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, RedirectResponse
+from starlette.responses import JSONResponse, RedirectResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from . import sample
 from .catalog import display_defaults, validate_effort
 from .cli import offline
+from .live import Guidance, Transcript, events, snapshot
 from .runtimes import Options, default_planner, profiles
 from .web_turn import PlannerError, run_turn
 from .workflow import Journal, now, read_json, state_dir, write_json
@@ -45,9 +47,22 @@ class Message(BaseModel):
     )
     planner_effort: str = Field(default="", max_length=24)
     executor_effort: str = Field(default="", max_length=24)
+    permission: Literal["auto", "ask", "read-only"] = "auto"
     native: bool = True
     rounds: int = Field(default=3, ge=1, le=20)
     minutes: int = Field(default=60, ge=1, le=1440)
+
+
+class Approval(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    allow: bool
+
+
+class FollowUp(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    started: str = Field(max_length=48)
+    text: str = Field(min_length=1, max_length=40000)
 
 
 def public(row: dict) -> dict:
@@ -63,7 +78,24 @@ class ActiveTurn:
     row: dict
     job: asyncio.Task
     start: float
+    guidance: Guidance
+    decision: asyncio.Future | None = None
     stopping: bool = False
+
+    def request(self, data):
+        if self.stopping or self.decision is not None or self.row["config"]["permission"] != "ask":
+            return None
+        self.decision = asyncio.get_running_loop().create_future()
+        self.row.update(
+            approval=dict(title=data["title"], task=data["task"], id=uuid4().hex),
+            stage="等待派工确认",
+        )
+        return self.decision
+
+    def resolve(self, decision):
+        if self.decision is decision:
+            self.decision = None
+            self.row.update(approval=None, stage="等待运行时响应")
 
     def elapsed(self) -> int:
         return round((time.monotonic() - self.start) * 1000)
@@ -71,9 +103,9 @@ class ActiveTurn:
     async def stop(self):
         # Enter _respond's cleanup scope even for an immediate stop. A second
         # cancellation must not interrupt cleanup of the worker process group.
-        await asyncio.sleep(0)
         if not self.stopping and not self.job.done():
             self.stopping = True
+            await asyncio.sleep(0)
             self.job.cancel()
         await asyncio.shield(self.job)
 
@@ -103,6 +135,7 @@ class Workspace:
         if not file.is_file():
             raise HTTPException(404, "找不到对话")
         row = read_json(file)
+        row["config"].setdefault("permission", "auto")
         row["config"].setdefault("planner_effort", "")
         row["config"].setdefault("executor_effort", "")
         if row["state"] == "running":
@@ -120,7 +153,12 @@ class Workspace:
                 row = self.get(f.stem)
                 summary = {k: row[k] for k in ("id", "title", "updated", "state", "config")}
                 self.summaries[f.stem] = (modified, summary)
-            rows.append(self.summaries[f.stem][1])
+            turn = self.active.get(f.stem)
+            rows.append(
+                dict(
+                    self.summaries[f.stem][1], pending_approval=bool(turn and turn.row["approval"])
+                )
+            )
         return rows
 
     def save(self, row: dict):
@@ -136,11 +174,14 @@ class Workspace:
         for name in (msg.planner, msg.executor):
             if name not in available:
                 raise HTTPException(400, "未知运行时。")
+            if name != msg.planner and msg.permission == "read-only":
+                continue
             if available[name].problem:
                 raise HTTPException(400, available[name].problem)
         try:
             validate_effort(msg.planner, msg.planner_model, msg.planner_effort)
-            validate_effort(msg.executor, msg.executor_model, msg.executor_effort)
+            if msg.permission != "read-only":
+                validate_effort(msg.executor, msg.executor_model, msg.executor_effort)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
         if not self.project.is_dir() or self.project.resolve() != self.project:
@@ -171,11 +212,14 @@ class Workspace:
             stage="正在恢复会话" if row.get("session_id") else "正在连接",
             error="",
             preview="",
+            approval=None,
+            output=[],
+            guidance=[],
         )
         row["messages"].append(dict(role="user", text=msg.text))
         self.save(row)
         self.active[row["id"]] = ActiveTurn(
-            row, asyncio.create_task(self._respond(msg, row, defaults)), start
+            row, asyncio.create_task(self._respond(msg, row, defaults)), start, Guidance(row)
         )
         return public(row)
 
@@ -189,7 +233,19 @@ class Workspace:
             "executor": msg.executor_effort or defaults["executor"][1],
         }
 
+        turn = self.active[row["id"]]
+        transcript = Transcript(row)
+        answer = None
+
         def progress(kind, value):
+            if kind == "approval":
+                return turn.request(value)
+            if kind == "resolved":
+                turn.resolve(value)
+                return
+            transcript.update(kind, value)
+            if kind == "boundary":
+                return
             role = "planner"
             stage = "正在思考"
             if kind == "model":
@@ -205,8 +261,9 @@ class Workspace:
             if kind == "retry":
                 row["stage"] = value
                 return
-            if kind == "text":
-                row["preview"] = value
+            if kind == "worker":
+                role, stage = "executor", "正在执行"
+            elif kind in ("text", "delta"):
                 stage = "正在整理回复"
             elif kind == "tool":
                 if value in {"delegate", "revise", "answer"}:
@@ -221,12 +278,14 @@ class Workspace:
                 active_role=role,
                 active_model=models[role],
                 active_effort=efforts[role],
-                stage=stage,
+                stage="等待派工确认" if row["approval"] else stage,
             )
 
         try:
             args = Options(
                 planner=msg.planner,
+                permission=msg.permission,
+                guidance=turn.guidance,
                 executor=msg.executor,
                 minutes=msg.minutes,
                 rounds=msg.rounds,
@@ -240,7 +299,6 @@ class Workspace:
                 args, self.project, msg.text, row.get("session_id"), progress
             )
             row.update(session_id=session, state="idle")
-            row["messages"].append(dict(role="assistant", text=answer))
         except asyncio.CancelledError:
             row.update(state="stopped", error="已停止本轮。已完成的文件改动会保留。")
         except asyncio.TimeoutError:
@@ -253,9 +311,45 @@ class Workspace:
             row.update(state="error", error="读取规划端响应失败，请核查本机 CLI 版本及运行记录。")
         finally:
             row["elapsed_ms"] = self.active.pop(row["id"]).elapsed()
-            row.update(updated=now(), stage="", preview="")
+            if turn.decision is not None:
+                turn.decision.cancel()
+            queued = row["guidance"]
+            row.update(updated=now(), stage="", preview="", approval=None, guidance=[])
             if row["state"] != "idle":
                 row["messages"][-1]["error"] = row["error"]
+            runtimes = profiles()
+            transcript.finish(
+                answer,
+                {
+                    "assistant": runtimes[msg.planner].label,
+                    "executor": runtimes[msg.executor].label,
+                },
+            )
+            row["output"] = []
+            self.save(row)
+
+        # A non-steerable launcher or an already completed turn can leave
+        # unacknowledged guidance. Resume with only that text, once, in FIFO order.
+        if queued and row["state"] == "idle" and not turn.stopping:
+            follow = msg.model_copy(update={"chat_id": row["id"], "text": queued[0]["text"]})
+            try:
+                await self.send(follow)
+            except HTTPException:
+                pass
+            else:
+                for item in queued[1:]:
+                    self.active[row["id"]].guidance.add(item["text"])
+                return
+        if queued:
+            for item in queued:
+                row["messages"].append(
+                    dict(
+                        role="user",
+                        guidance=True,
+                        text=item["text"],
+                        error="引导未送达，未自动重试。",
+                    )
+                )
             self.save(row)
 
 
@@ -279,6 +373,7 @@ def create_workspace(projects: list[Path], *, standalone=False) -> Starlette:
         return _json(
             dict(
                 standalone=standalone,
+                streaming=True,
                 default_planner=preferred if preferred in available else "",
                 profiles=[p.public() for p in available.values()],
                 projects=[
@@ -303,23 +398,44 @@ def create_workspace(projects: list[Path], *, standalone=False) -> Starlette:
             return _json(public(turn.row))
         row = ws.get(key)
         if req.query_params.get("progress") and row["state"] == "running":
-            return _json(
-                {
-                    k: row[k]
-                    for k in (
-                        "id",
-                        "state",
-                        "stage",
-                        "preview",
-                        "started",
-                        "elapsed_ms",
-                        "active_role",
-                        "active_model",
-                        "active_effort",
-                    )
-                }
-            )
+            return _json(snapshot(row))
         return _json(public(row))
+
+    async def stream(req):
+        ws = current(req)
+        key = req.path_params["chat"]
+        row = ws.get(key)
+        return StreamingResponse(
+            events(ws.active.get(key), row, req.query_params.get("started", row.get("started"))),
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
+
+    async def interact(req):
+        ws = current(req)
+        key = req.path_params["chat"]
+        try:
+            action = Approval if req.url.path.endswith("/approval") else FollowUp
+            msg = action.model_validate_json(await req.body())
+        except (ValueError, ValidationError) as exc:
+            raise HTTPException(422, "请检查授权或追加引导的内容。") from exc
+        turn = ws.active.get(key)
+        if turn is None or turn.stopping:
+            raise HTTPException(409, "该轮已经结束。")
+        if isinstance(msg, Approval):
+            approval = turn.row["approval"]
+            decision = turn.decision
+            if not approval or msg.id != approval["id"] or decision is None or decision.done():
+                raise HTTPException(409, "该授权已失效。")
+            decision.set_result(msg.allow)
+            turn.resolve(decision)
+        else:
+            if turn.row["started"] != msg.started:
+                raise HTTPException(409, "该轮已经结束，请刷新对话。")
+            if len(turn.row["guidance"]) >= 10:
+                raise HTTPException(409, "待发送的引导已满，请等待当前引导送达。")
+            turn.guidance.add(msg.text)
+        return _json({"ok": True})
 
     async def run(req):
         try:
@@ -363,6 +479,9 @@ def create_workspace(projects: list[Path], *, standalone=False) -> Starlette:
             Route("/{project}/workspace", listing),
             Route("/{project}/messages", send, methods=["POST"]),
             Route("/{project}/chats/{chat}", chat),
+            Route("/{project}/chats/{chat}/events", stream),
+            Route("/{project}/chats/{chat}/approval", interact, methods=["POST"]),
+            Route("/{project}/chats/{chat}/guidance", interact, methods=["POST"]),
             Route("/{project}/chats/{chat}/stop", chat, methods=["POST"]),
             Route("/{project}/runs/{run}", run),
         ],
