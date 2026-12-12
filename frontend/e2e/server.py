@@ -28,6 +28,7 @@ def offline_project(root: Path) -> Path:
         command.chmod(0o700)
         os.environ["LABFLOW_" + name.upper().replace("-", "_")] = str(command)
     os.environ.update(
+        HOME=str(root),
         PATH=str(launchers),
         LABFLOW_HOME=str(root / "state"),
         XDG_CONFIG_HOME=str(root / "config"),

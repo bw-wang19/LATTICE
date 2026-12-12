@@ -8,14 +8,14 @@ from pathlib import Path
 from .bridge import serve
 from .catalog import validate_effort
 from .cli import check, doctor, launch
-from .runtimes import profiles, restore_executor_env
+from .runtimes import default_planner, profiles, restore_executor_env
 from .workflow import Journal
 
 
 def parse(argv=None):
     parser = argparse.ArgumentParser(
         prog="labflow",
-        description="科研协作 · 默认在当前目录打开 Claude Code 讨论，可独立选择规划与执行端。",
+        description="科研协作 · 在当前目录打开规划端讨论，可独立选择规划与执行端。",
     )
     parser.add_argument(
         "action",
@@ -29,7 +29,7 @@ def parse(argv=None):
     parser.add_argument("-C", "--project", type=Path, default=Path.cwd(), help="课题目录")
     parser.add_argument(
         "--planner",
-        default=os.getenv("LABFLOW_PLANNER", "claude"),
+        default=default_planner(),
         help="规划端，支持 codex、claude、claude-api、claude-gemini 或 Claude 兼容启动器",
     )
     parser.add_argument(

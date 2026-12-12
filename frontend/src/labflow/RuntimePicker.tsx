@@ -1,8 +1,8 @@
-import { Check, ChevronDown, LockKeyhole, X } from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 import { useState } from "react";
 import { Popover } from "./Popover";
 import { RoleMark } from "./RoleMark";
-import { effortLabel, effortsFor } from "./api";
+import { effortLabel, effortsFor, modelLabel } from "./api";
 import type { Config, Profile } from "./api";
 
 type Role = "planner" | "executor";
@@ -10,18 +10,17 @@ type Role = "planner" | "executor";
 function ModelField({
   profile,
   value,
-  locked,
   onChange,
 }: {
   profile?: Profile;
   value: string;
-  locked: boolean;
   onChange: (model: string) => void;
 }) {
   // A user can open the custom field before typing an ID. Never send the
   // sentinel to a runtime or save it to project preferences.
   const [editing, setEditing] = useState(false);
   const models = profile?.models ?? [];
+  const defaultName = modelLabel(profile, profile?.default_model);
   const custom =
     editing || (value !== "" && !models.some((m) => m.id === value));
   return (
@@ -31,15 +30,16 @@ function ModelField({
         <select
           aria-label="模型"
           value={custom ? ":custom:" : value}
-          disabled={locked}
-          title={value || "运行时默认"}
+          title={value || profile?.default_model || "运行时默认"}
           onChange={(event) => {
             const next = event.target.value;
             setEditing(next === ":custom:");
             onChange(next === ":custom:" ? "" : next);
           }}
         >
-          <option value="">运行时默认</option>
+          <option value="">
+            {defaultName ? `${defaultName}（默认）` : "运行时默认"}
+          </option>
           {models.map((m) => (
             <option key={m.id} value={m.id} title={m.id}>
               {m.label}
@@ -55,7 +55,6 @@ function ModelField({
           aria-label="自定义模型 ID"
           placeholder="输入模型 ID"
           autoFocus={editing}
-          disabled={locked}
           value={value}
           maxLength={120}
           onChange={(event) => onChange(event.target.value)}
@@ -72,7 +71,7 @@ export function RuntimePicker({
   open,
   onToggle,
   onChange,
-  locked,
+  fixedRuntime = false,
   disabled,
 }: {
   role: Role;
@@ -81,7 +80,7 @@ export function RuntimePicker({
   open: boolean;
   onToggle: () => void;
   onChange: (c: Config) => void;
-  locked: boolean;
+  fixedRuntime?: boolean;
   disabled: boolean;
 }) {
   const label = role === "planner" ? "Planner" : "Executor";
@@ -92,13 +91,13 @@ export function RuntimePicker({
   const model = config[modelKey];
   const effort = config[effortKey];
   const efforts = effortsFor(selected, model);
-  const modelName =
-    selected?.models?.find((m) => m.id === model)?.label || model;
+  const displayModel = model || selected?.default_model;
+  const modelName = modelLabel(selected, displayModel);
   const showNameOnly =
     selected?.label && modelName.startsWith(selected.label + " ");
   const detail = [
     selected?.auth,
-    model,
+    displayModel,
     effort && "推理强度 " + effortLabel(effort),
   ]
     .filter(Boolean)
@@ -130,9 +129,9 @@ export function RuntimePicker({
             {effort && <em>{effortLabel(effort)}</em>}
           </span>
         </span>
-        {locked ? <LockKeyhole size={14} /> : <ChevronDown size={16} />}
+        <ChevronDown size={16} />
       </button>
-      {open && (
+      {open && !disabled && (
         <Popover label={"选择 " + label}>
           <div className="lf-pop-title">
             <RoleMark role={role} size={18} />
@@ -152,7 +151,7 @@ export function RuntimePicker({
                 key={p.id}
                 className={"lf-option" + (active ? " selected" : "")}
                 aria-pressed={active}
-                disabled={!!p.problem || locked}
+                disabled={!!p.problem || (fixedRuntime && !active)}
                 onClick={() => {
                   if (!active)
                     onChange({
@@ -183,7 +182,6 @@ export function RuntimePicker({
               key={config[role]}
               profile={selected}
               value={model}
-              locked={locked}
               onChange={(next) =>
                 onChange({
                   ...config,
@@ -198,7 +196,7 @@ export function RuntimePicker({
               推理强度
               <select
                 aria-label="推理强度"
-                disabled={locked || !efforts.length}
+                disabled={!efforts.length}
                 value={effort}
                 onChange={(event) =>
                   onChange({ ...config, [effortKey]: event.target.value })
@@ -216,8 +214,11 @@ export function RuntimePicker({
               <ChevronDown size={14} aria-hidden />
             </label>
           </div>
-          {locked && (
-            <p>当前对话的 Planner、模型和推理强度已固定。请新建对话后切换。</p>
+          {fixedRuntime && (
+            <p>
+              模型和推理强度从下一条消息起生效，会话继续。切换 Planner
+              运行时需新建对话。
+            </p>
           )}
         </Popover>
       )}

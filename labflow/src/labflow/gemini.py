@@ -217,11 +217,14 @@ def _options(args: list[str]) -> tuple[str, str, dict[str, str]]:
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--model")
     parser.add_argument("--effort", default="")
+    parser.add_argument("--settings", "--setting-sources", "--fallback-model", dest="override")
     opts, _ = parser.parse_known_args(args)
+    if opts.override is not None:
+        raise ValueError("Gemini 启动器不接受额外的路由配置或回退模型。")
     model = opts.model if opts.model is not None else GEMINI_MODELS[0][0]
     if not re.fullmatch(r"gemini-[A-Za-z0-9][A-Za-z0-9._-]{0,119}", model):
         raise ValueError("请填写 gemini- 开头的模型 ID，不含提供商前缀。")
-    validate_effort("claude-gemini", opts.model, opts.effort)
+    validate_effort("claude-gemini", model, opts.effort)
     models = {
         name: label
         for name, label, levels in GEMINI_MODELS
@@ -229,6 +232,11 @@ def _options(args: list[str]) -> tuple[str, str, dict[str, str]]:
     }
     models.setdefault(model, model)
     return model, opts.effort, models
+
+
+def _private_json(path: Path, data: dict) -> None:
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
+        json.dump(data, stream)
 
 
 def launch(arguments: list[str]) -> int:
@@ -244,7 +252,16 @@ def launch(arguments: list[str]) -> int:
     claude_env = _claude_env(port, token, model)
     for env in (gateway_env, claude_env):
         _bypass_loopback(env)
+    # Claude Code settings.env can override inherited variables, including
+    # ANTHROPIC_BASE_URL. Isolate the Gemini invocation from other providers
+    # and pin its route in the highest-priority per-invocation settings file.
+    # The short-lived gateway token must never appear in argv.
     settings = {
+        "env": {
+            k: v
+            for k, v in claude_env.items()
+            if k.startswith("ANTHROPIC_") or k == "CLAUDE_CODE_SUBAGENT_MODEL"
+        },
         "model": model,
         "modelPicker": {
             "replaceBuiltInOptions": True,
@@ -253,8 +270,9 @@ def launch(arguments: list[str]) -> int:
     }
     with tempfile.TemporaryDirectory(prefix="labflow-gemini-") as folder:
         config = Path(folder) / "litellm.yaml"
-        with os.fdopen(os.open(config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
-            json.dump(_proxy_config(models), stream)
+        _private_json(config, _proxy_config(models))
+        settings_path = Path(folder) / "claude-settings.json"
+        _private_json(settings_path, settings)
         gateway = subprocess.Popen(
             [
                 "uv",
@@ -279,7 +297,16 @@ def launch(arguments: list[str]) -> int:
         )
         try:
             _wait_for_proxy(gateway, port)
-            cmd = [os.getenv("LABFLOW_CLAUDE", "claude"), "--settings", json.dumps(settings)]
+            cmd = [
+                os.getenv("LABFLOW_CLAUDE", "claude"),
+                "--setting-sources",
+                "",
+                "--settings",
+                str(settings_path),
+            ]
+            flags = arguments[: arguments.index("--")] if "--" in arguments else arguments
+            if not any(arg == "--model" or arg.startswith("--model=") for arg in flags):
+                cmd.extend(["--model", model])
             # Ctrl-C reaches Claude in the foreground. Keep the gateway up until Claude exits.
             old = signal.signal(signal.SIGINT, lambda *_: None)
             try:

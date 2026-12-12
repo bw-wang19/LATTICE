@@ -79,19 +79,25 @@ const progressFields = [
   "active_effort",
 ] as const;
 function initialConfig(project: string, meta: Meta) {
-  const cfg = { ...defaultConfig };
+  const cfg = {
+    ...defaultConfig,
+    planner: meta.default_planner || defaultConfig.planner,
+  };
   try {
     Object.assign(cfg, JSON.parse(recall(project + ".config") || "{}"));
   } catch {
     /* Use defaults */
   }
   for (const key of ["planner", "executor"] as const) {
-    const profile = meta.profiles.find((p) => p.id === cfg[key] && !p.problem);
+    // A missing key or launcher must not silently reroute the user's prompts.
+    const profile = meta.profiles.find((p) => p.id === cfg[key]);
     const effort = `${key}_effort` as const;
     const model = `${key}_model` as const;
     if (!profile) {
       cfg[key] =
-        meta.profiles.find((p) => !p.problem)?.id || defaultConfig[key];
+        key === "planner" && meta.default_planner
+          ? meta.default_planner
+          : defaultConfig[key];
       cfg[model] = "";
       cfg[effort] = "";
     } else if (!effortsFor(profile, cfg[model]).includes(cfg[effort])) {
@@ -721,7 +727,7 @@ function Workspace({
                       open={panel === "planner"}
                       onToggle={() => toggle("planner")}
                       onChange={change}
-                      locked={!!chat}
+                      fixedRuntime={!!chat}
                       disabled={pending}
                     />
                     <div className="lf-bridge">
@@ -753,7 +759,6 @@ function Workspace({
                       open={panel === "executor"}
                       onToggle={() => toggle("executor")}
                       onChange={change}
-                      locked={false}
                       disabled={pending}
                     />
                   </div>

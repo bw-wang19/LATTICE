@@ -51,6 +51,12 @@ if text == "missing":
 if text == "throttled":
     emit(type="result", session_id=session, is_error=True, result="429 quota exceeded sensitive-key")
     sys.exit(1)
+if text == "unexpected-model":
+    emit(type="system", subtype="init", session_id=session, model="claude-opus-5-5")
+if text == "retrying":
+    emit(type="system", subtype="init", session_id=session, model="gemini-4-hydrogen")
+    emit(type="system", subtype="api_retry", error_status=429, attempt=2, error="private-error")
+    time.sleep(30)
 if text == "execute":
     emit(type="system", subtype="init", session_id=session, model="fake-model", effort="high")
     emit(type="assistant", message={"content":[dict(type="tool_use",name="mcp__labflow__delegate")]})
@@ -260,14 +266,16 @@ def test_native_resume_and_independent_roles(client, projects, planner, executor
     assert previous["session"] not in json.dumps(row)
     assert previous["name"] == "fake-" + ("claude" if planner == "claude-api" else planner)
     assert ("--bare" in previous["args"]) == (planner == "claude-api")
-    for switch in [dict(planner_model="other"), dict(planner="claude"), dict(planner_effort="low")]:
-        assert send(client, project, chat_id=key, **{**initial, **switch}).status_code == 409
+    invalid = dict(initial, planner="claude")
+    assert send(client, project, chat_id=key, **invalid).status_code == 409
     assert client.get(f"{endpoint(projects[1])}/chats/{key}").status_code == 404
 
     # Recreate the server to force a disk lookup. Only the new user turn goes to stdin.
     with TestClient(web.create_workspace(projects), base_url=ORIGIN, headers=HEADERS) as other:
         follow = dict(
             initial,
+            planner_model="plan-v2",
+            planner_effort="low",
             executor=new_executor,
             executor_effort="medium",
             chat_id=key,
@@ -277,7 +285,8 @@ def test_native_resume_and_independent_roles(client, projects, planner, executor
         assert send(other, project, **follow).status_code == 202
         row = chat(other, project, key)
         assert row["state"] == "idle" and row["config"]["executor"] == new_executor
-        assert row["config"]["planner_effort"] == "high"
+        assert row["config"]["planner_effort"] == "low"
+        assert row["config"]["planner_model"] == "plan-v2"
         assert row["config"]["executor_effort"] == "medium"
         assert [m["text"] for m in row["messages"]] == [
             MESSAGE["text"],
@@ -290,13 +299,14 @@ def test_native_resume_and_independent_roles(client, projects, planner, executor
     for call, worker in [(previous, executor), (current, new_executor)]:
         args = call["args"]
         assert "server-secret" not in str(args) and MESSAGE["text"] not in str(args)
-        assert args[args.index("--model") + 1] == "plan-v1"
+        assert args[args.index("--model") + 1] == ("plan-v2" if call["resume"] else "plan-v1")
+        effort = "low" if call["resume"] else "high"
         if planner == "codex":
-            assert 'model_reasoning_effort="high"' in args
+            assert f'model_reasoning_effort="{effort}"' in args
             setting = next(arg for arg in args if arg.startswith("mcp_servers.labflow.args="))
             bridge = json.loads(setting.split("=", 1)[1])
         else:
-            assert args[args.index("--effort") + 1] == "high"
+            assert args[args.index("--effort") + 1] == effort
             bridge = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["labflow"][
                 "args"
             ]
@@ -540,4 +550,43 @@ def test_progress_shows_current_role_and_duration(client, projects):
     assert row["active_model"] == "test-worker" and row["active_effort"] == "high"
     assert row["started"] == first["started"] and row["elapsed_ms"] > 0
     assert client.get(url).json()["elapsed_ms"] >= row["elapsed_ms"]
+    assert client.post(url + "/stop").json()["state"] == "stopped"
+
+
+def test_gemini_blocks_an_unexpected_claude_model_and_keeps_original_session(client, projects):
+    project = projects[0]
+    options = dict(planner="claude-gemini")
+    key = send(client, project, **options).json()["id"]
+    assert chat(client, project, key)["state"] == "idle"
+    original = calls(project)[0]["session"]
+    send(client, project, **options, chat_id=key, text="unexpected-model")
+    failed = chat(client, project, key)
+    assert failed["state"] == "error" and "模型" in failed["error"]
+    assert failed["active_model"] != "claude-opus-5-5"
+    send(
+        client,
+        project,
+        **options,
+        chat_id=key,
+        planner_model="gemini-4-carbon",
+        planner_effort="high",
+    )
+    assert chat(client, project, key)["state"] == "idle"
+    assert calls(project)[-1]["resume"] == original
+
+
+def test_retry_status_replaces_thinking_without_exposing_raw_error(client, projects):
+    project = projects[0]
+    key = send(client, project, text="retrying", planner="claude-gemini").json()["id"]
+    url = endpoint(project) + "/chats/" + key
+    deadline = time.monotonic() + 5
+    while True:
+        row = client.get(url + "?progress=1").json()
+        if "重试" in row["stage"]:
+            break
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert "HTTP 429" in row["stage"] and "第 2 次重试" in row["stage"]
+    assert row["active_model"] == "gemini-4-hydrogen"
+    assert "private-error" not in str(row)
     assert client.post(url + "/stop").json()["state"] == "stopped"

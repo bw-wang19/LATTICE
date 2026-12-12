@@ -26,7 +26,7 @@ from starlette.staticfiles import StaticFiles
 from . import sample
 from .catalog import display_defaults, validate_effort
 from .cli import offline
-from .runtimes import Options, profiles
+from .runtimes import Options, default_planner, profiles
 from .web_turn import PlannerError, run_turn
 from .workflow import Journal, now, read_json, state_dir, write_json
 
@@ -148,12 +148,10 @@ class Workspace:
         config = msg.model_dump(exclude={"chat_id", "text"})
         if msg.chat_id:
             row = self.get(msg.chat_id)
-            if (
-                row["config"]["planner"] != msg.planner
-                or row["config"]["planner_model"] != msg.planner_model
-                or row["config"]["planner_effort"] != msg.planner_effort
-            ):
-                raise HTTPException(409, "更换 Planner、模型或推理强度时请新建对话。")
+            if row["config"]["planner"] != msg.planner:
+                raise HTTPException(
+                    409, "切换 Planner 运行时请新建对话。原对话可直接切换模型和推理强度。"
+                )
         else:
             row = dict(id=uuid4().hex[:16], title=msg.text.splitlines()[0][:56], messages=[])
         defaults = {
@@ -203,6 +201,9 @@ class Workspace:
                 efforts["planner"] = value
                 if row["active_role"] == "planner":
                     row["active_effort"] = value
+                return
+            if kind == "retry":
+                row["stage"] = value
                 return
             if kind == "text":
                 row["preview"] = value
@@ -273,10 +274,13 @@ def create_workspace(projects: list[Path], *, standalone=False) -> Starlette:
         return ws
 
     async def meta(req):
+        available = profiles()
+        preferred = default_planner()
         return _json(
             dict(
                 standalone=standalone,
-                profiles=[p.public() for p in profiles().values()],
+                default_planner=preferred if preferred in available else "",
+                profiles=[p.public() for p in available.values()],
                 projects=[
                     dict(id=i, name=w.project.name, path=str(w.project))
                     for i, w in workspaces.items()

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
-import { effortLabel } from "./api";
+import { effortLabel, modelLabel } from "./api";
 import type { Chat, Profile } from "./api";
 
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -43,8 +43,9 @@ export function TurnStatus({
 }) {
   const role = chat.active_role ?? "planner";
   const profile = profiles.find((p) => p.id === chat.config[role]);
-  const model = chat.active_model || chat.config[`${role}_model`];
-  const name = profile?.models?.find((m) => m.id === model)?.label || model;
+  const model =
+    chat.active_model || chat.config[`${role}_model`] || profile?.default_model;
+  const name = modelLabel(profile, model);
   const effort = chat.active_effort || chat.config[`${role}_effort`];
   const started = chat.started || chat.updated;
   return (

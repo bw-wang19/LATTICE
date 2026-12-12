@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import type { Meta } from "../src/labflow/api";
 
 test.beforeEach(async ({ request }) => {
   test.skip(
@@ -15,13 +16,14 @@ test("concurrent chats keep their own progress, drafts and stop buttons", async 
   await page.goto("/#labflow");
   const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
   const stop = page.getByRole("button", { name: "停止本轮" });
+  const planner = page.getByRole("button", { name: /Planner 运行时/ });
   const start = page.getByRole("button", { name: "新建对话" });
   const first = page.getByRole("button", { name: /请等待，分析第一组数据/ });
   const second = page.getByRole("button", { name: /讨论第二组数据/ });
   const progress = page.getByRole("status", { name: "本轮状态" });
   const timer = page.getByRole("timer", { name: "本轮耗时" });
   async function setPlanner(model: string, effort: string) {
-    await page.getByRole("button", { name: /Planner 运行时/ }).click();
+    await planner.click();
     const picker = page.getByRole("dialog", { name: "选择 Planner" });
     await picker
       .getByRole("combobox", { name: "模型", exact: true })
@@ -39,6 +41,7 @@ test("concurrent chats keep their own progress, drafts and stop buttons", async 
   await expect(progress).toContainText("思考");
   await expect(progress).toContainText("Claude Sonnet");
   await expect(progress).toContainText("推理强度 高");
+  await expect(planner).toBeDisabled();
   await expect(timer).toHaveText(/^\d\d:\d\d$/);
   await expect(timer).not.toHaveText(await timer.innerText());
   await page.reload();
@@ -79,6 +82,8 @@ test("concurrent chats keep their own progress, drafts and stop buttons", async 
   await expect(first).toContainText("已停止");
   await expect(timer).toHaveCount(0);
   await expect(second).toContainText("运行中");
+  await setPlanner("opus", "medium");
+  await expect(planner).toContainText("Claude Opus");
   await second.click();
   await expect(progress).toContainText("Claude Haiku");
   await expect(input).toHaveValue("第二组草稿");
@@ -254,10 +259,20 @@ test("compact LabFlow swaps runtimes with their models without sending the draft
   expect(turns).toEqual([]);
 });
 
-test("model-specific effort follows the runtime and stays fixed for a saved Planner", async ({
+test("saved chats allow a new model and effort on the same Planner session", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 720 });
+  // The offline server normally runs an external Gemini launcher. Simulate
+  // the bundled launcher's known default while keeping the CLI stub.
+  await page.route("**/api/labflow/meta", async (route) => {
+    const response = await route.fetch();
+    const meta: Meta = await response.json();
+    meta.profiles.find(
+      (profile) => profile.id === "claude-gemini",
+    )!.default_model = "gemini-4-hydrogen";
+    await route.fulfill({ response, json: meta });
+  });
   await page.goto("/#labflow");
   const picker = page.getByRole("dialog", { name: /选择 (Planner|Executor)/ });
   const model = picker.getByRole("combobox", { name: "模型", exact: true });
@@ -268,6 +283,10 @@ test("model-specific effort follows the runtime and stays fixed for a saved Plan
   await picker.getByRole("button", { name: /Gemini/ }).click();
   await expect(picker).toBeInViewport({ ratio: 1 });
   await expect(model).toHaveValue("");
+  await expect(model.locator("option:checked")).toHaveText(
+    "Gemini 4 Hydrogen（默认）",
+  );
+  await expect(planner).toContainText("Gemini 4 Hydrogen");
   await expect(effort).toHaveValue("");
   await model.selectOption("gemini-4-hydrogen");
   await effort.selectOption("xhigh");
@@ -294,9 +313,11 @@ test("model-specific effort follows the runtime and stays fixed for a saved Plan
   await page.keyboard.press("Escape");
   const input = page.getByRole("textbox", { name: "发送给 Planner 的消息" });
   await input.fill("只讨论模型设置");
-  const sending = page.waitForRequest((r) => r.url().endsWith("/messages"));
+  const sending = page.waitForResponse((r) => r.url().endsWith("/messages"));
   await input.press("Enter");
-  expect((await sending).postDataJSON()).toMatchObject({
+  const first = await sending;
+  const { id } = await first.json();
+  expect(first.request().postDataJSON()).toMatchObject({
     planner_model: "gemini-4-hydrogen",
     planner_effort: "high",
     executor_model: "",
@@ -308,8 +329,33 @@ test("model-specific effort follows the runtime and stays fixed for a saved Plan
   await planner.click();
   await expect(model).toHaveValue("gemini-4-hydrogen");
   await expect(effort).toHaveValue("high");
-  await expect(model).toBeDisabled();
-  await expect(effort).toBeDisabled();
+  await expect(picker.getByRole("button", { name: /Codex/ })).toBeDisabled();
+  await expect(picker).toContainText(/下一条消息.*运行时需新建对话/);
+  await model.selectOption("gemini-4-carbon");
+  await effort.selectOption("medium");
+  await page.keyboard.press("Escape");
+  await expect(planner).toContainText("Gemini 4 Carbon");
+  await input.fill("继续原来的讨论");
+  const resuming = page.waitForRequest((r) => r.url().endsWith("/messages"));
+  await input.press("Enter");
+  expect((await resuming).postDataJSON()).toMatchObject({
+    chat_id: id,
+    planner: "claude-gemini",
+    planner_model: "gemini-4-carbon",
+    planner_effort: "medium",
+  });
+  await expect(page.getByText(/已续接/)).toBeVisible();
+  await expect(page.getByRole("article")).toHaveCount(2);
+  await page.reload();
+  await expect(page.getByRole("article")).toHaveCount(2);
+  await planner.click();
+  await expect(model).toHaveValue("gemini-4-carbon");
+  await expect(effort).toHaveValue("medium");
+  await model.selectOption({ label: "自定义模型 ID…" });
+  await picker
+    .getByRole("textbox", { name: "自定义模型 ID" })
+    .fill("custom-gemini");
+  await expect(planner).toContainText("custom-gemini");
   await page.keyboard.press("Escape");
   await executor.click();
   await expect(model).toBeEnabled();

@@ -8,7 +8,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from .catalog import CODEX, safe_model
+from .catalog import CODEX, GEMINI_MODELS, safe_model
 from .cli import planner_command
 from .codex import _read_lines, _stop, _uuid
 from .runtimes import planner_env, planner_profile
@@ -19,6 +19,7 @@ class PlannerError(RuntimeError):
 
 
 _FAILURES = (
+    (r"server overload|overloaded_error", "模型服务过载，请稍后重试。"),
     (
         r"gemini gateway did not start|gemini 网关未启动",
         "本机 Gemini 网关未启动，请检查 uv、代理连接和密钥文件权限。",
@@ -58,7 +59,7 @@ _FAILURES = (
         r"econnrefused|network error|connection (?:error|failed|refused|reset)|unable to connect|无法连接本机代理",
         "无法连接模型服务，请检查网络、代理或本地网关。",
     ),
-    (r"\b50[023]\b|overloaded_error|service unavailable", "模型服务暂时不可用，请稍后重试。"),
+    (r"\b50[023]\b|service unavailable", "模型服务暂时不可用，请稍后重试。"),
     (
         r"invalid_request_error|invalid_argument|\b400\b",
         "服务端拒绝了请求，请检查模型、推理强度及历史消息兼容性。",
@@ -77,6 +78,16 @@ async def _stderr_hint(stream):
     while chunk := await stream.read(8192):
         hint = _diagnose(chunk.decode("utf-8", errors="replace")) or hint
     return hint
+
+
+def _retry_stage(event: dict) -> str:
+    status, attempt = event.get("error_status"), event.get("attempt")
+    reason = "服务繁忙或限流" if status == 429 else "模型请求失败"
+    if type(status) is int and 400 <= status < 600:
+        reason += f"（HTTP {status}）"
+    if type(attempt) is int and 0 < attempt < 1000:
+        return f"{reason}，第 {attempt} 次重试"
+    return f"{reason}，正在重试"
 
 
 def _tool(name: str, arguments) -> str:
@@ -100,7 +111,21 @@ async def _run(args, project, text, session_id, progress, control):
     if session_id is not None and _uuid(session_id) != session_id:
         raise PlannerError("无效的原生会话编号，请新建对话。")
     cmd = planner_command(args, project, headless=True, session_id=session_id, control=control)
-    engine = planner_profile(args).engine
+    profile = planner_profile(args)
+    engine = profile.engine
+
+    def report_model(value):
+        model = safe_model(value)
+        if not model:
+            return
+        if profile.id == "claude-gemini":
+            expected = args.model or (GEMINI_MODELS[0][0] if profile.bundled else None)
+            if model.startswith("claude-") or (profile.bundled and model != expected):
+                raise PlannerError(
+                    "Gemini 运行时返回了与选择不符的模型，已停止本轮。请检查启动器路由。"
+                )
+        progress("model", model)
+
     process = await asyncio.create_subprocess_exec(
         *cmd,
         cwd=project,
@@ -151,18 +176,18 @@ async def _run(args, project, text, session_id, progress, control):
                 if kind == "system" and event.get("subtype") == "init":
                     sid = event.get("session_id")
                     progress("ready", "")
-                    if model := safe_model(event.get("model")):
-                        progress("model", model)
+                    report_model(event.get("model"))
                     effort = event.get("effort") or event.get("effortLevel")
                     if effort in CODEX:
                         progress("effort", effort)
+                elif kind == "system" and event.get("subtype") == "api_retry":
+                    progress("retry", _retry_stage(event))
                 elif kind == "user":
                     progress("ready", "")
                 elif kind == "assistant" and event.get("error"):
                     hint = _diagnose((event.get("error"), event.get("message"))) or hint
                 elif kind == "assistant":
-                    if model := safe_model(event["message"].get("model")):
-                        progress("model", model)
+                    report_model(event["message"].get("model"))
                     for block in event["message"]["content"]:
                         if block.get("type") == "tool_use":
                             progress(

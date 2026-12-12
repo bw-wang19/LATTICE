@@ -4,12 +4,17 @@ export type Profile = {
   engine: string;
   auth: string;
   problem: string;
+  default_model?: string;
   models: { id: string; label: string; efforts: string[] }[];
   efforts: string[];
 };
+export function modelLabel(profile: Profile | undefined, model?: string) {
+  return profile?.models?.find((m) => m.id === model)?.label || model || "";
+}
 export function effortsFor(profile: Profile | undefined, model: string) {
   return (
-    profile?.models?.find((m) => m.id === model)?.efforts ??
+    profile?.models?.find((m) => m.id === (model || profile.default_model))
+      ?.efforts ??
     profile?.efforts ??
     []
   );
@@ -33,6 +38,7 @@ export type Project = { id: string; name: string; path: string };
 export type Meta = {
   projects: Project[];
   profiles: Profile[];
+  default_planner?: string;
   standalone: boolean;
 };
 export type Config = {

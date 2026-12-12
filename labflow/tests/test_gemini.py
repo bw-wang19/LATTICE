@@ -63,6 +63,10 @@ def test_options_preserve_custom_model_and_prompt():
     model, effort, models = gemini._options(args)
     assert model == "gemini-custom-1.2" and effort == "high" and model in models
     assert gemini._options([])[0] == "gemini-4-hydrogen"
+    for name in ("--settings", "--setting-sources", "--fallback-model"):
+        with pytest.raises(ValueError):
+            gemini._options([name, "override"])
+    assert gemini._options(["--", "--settings", "prompt"])[0] == "gemini-4-hydrogen"
     _, _, models = gemini._options(["--model", "gemini-4-neon", "--effort=xhigh"])
     assert "gemini-4-carbon" not in models
     with pytest.raises(ValueError):
@@ -87,6 +91,10 @@ def test_private_launcher_forwards_args_and_tears_down(configured, monkeypatch):
                 assert self.config.stat().st_mode & 0o777 == 0o600
                 assert self.config.parent.stat().st_mode & 0o077 == 0
                 self.text = self.config.read_text()
+            else:
+                self.settings = Path(cmd[cmd.index("--settings") + 1])
+                assert self.settings.stat().st_mode & 0o777 == 0o600
+                self.route = json.loads(self.settings.read_text())["env"]
             assert "synthetic-fixture-only" not in repr((cmd, kw["env"]))
 
         def wait(self):
@@ -108,6 +116,10 @@ def test_private_launcher_forwards_args_and_tears_down(configured, monkeypatch):
     assert stopped == [(proxy, True)]
     assert claude.cmd[-len(args) :] == args
     env = claude.kw["env"]
+    assert not claude.settings.exists()
+    assert claude.cmd[claude.cmd.index("--setting-sources") + 1] == ""
+    for key in ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"):
+        assert claude.route[key] == env[key]
     assert env["ANTHROPIC_MODEL"] == "gemini-4-carbon"
     assert env["ANTHROPIC_BASE_URL"].startswith("http://127.0.0.1:")
     assert env["ANTHROPIC_AUTH_TOKEN"] == proxy.kw["env"]["LITELLM_MASTER_KEY"]

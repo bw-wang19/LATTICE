@@ -8,7 +8,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from .catalog import public_catalog
+from .catalog import GEMINI_MODELS, public_catalog
 
 
 @dataclass(frozen=True)
@@ -57,8 +57,18 @@ class Runtime:
             engine=self.engine,
             auth=self.auth,
             problem=self.problem,
+            default_model=GEMINI_MODELS[0][0] if self.bundled else "",
             **public_catalog(self.id),
         )
+
+
+def default_planner() -> str:
+    """Prefer the configured Gemini adapter unless the user chose another planner."""
+    if value := os.getenv("LABFLOW_PLANNER"):
+        return value
+    if (Path.home() / ".config/claude-gemini/gemini-api-key").is_file():
+        return "claude-gemini"
+    return "claude"
 
 
 def profiles(codex: str | None = None) -> dict[str, Runtime]:

@@ -81,6 +81,8 @@ def validate_effort(runtime: str, model: str | None, effort: str | None) -> None
     if not effort:
         return
     models, defaults = choices(runtime)
+    if runtime == "claude-gemini" and not model:
+        model = GEMINI_MODELS[0][0]
     supported = next((levels for slug, _, levels in models if slug == model), defaults)
     if effort not in supported:
         raise ValueError(f"{model or runtime} 不支持此推理强度，请选择运行时默认或可用档位。")

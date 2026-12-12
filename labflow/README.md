@@ -1,10 +1,10 @@
-# LabFlow 0.4.0
+# LabFlow 0.4.1
 
 [从零安装与账号配置](../README.md#账号与密钥) · [运行时](#选择运行时和凭证) · [网页](#两种网页入口) · [派工与复核](#派工答疑与验收) · [迁移与开发](#记录迁移与开发)
 
 LabFlow 把科研讨论和执行分成两个角色。你和 **Planner（规划端）** 讨论假设、决定实验范围、核对证据。你授权后，Planner 把任务交给 **Executor（执行端）**，处理执行中的问题，检查结果并按需要求补交。
 
-两个角色可以分别选运行时和模型。默认由 Claude Code 规划、Codex 执行，也可以让 Codex 规划、Claude Code 编辑文件，或两端使用同一运行时。**需要运行命令、测试或训练时，执行端选 Codex。**
+两个角色可以分别选运行时和模型。检测到 Gemini 密钥文件时默认由 Gemini 规划，否则由 Claude Code 规划。默认执行端是 Codex，也可以让 Codex 规划、Claude Code 编辑文件，或两端使用同一运行时。**需要运行命令、测试或训练时，执行端选 Codex。**
 
 ## 从终端开始
 
@@ -43,7 +43,7 @@ labflow --planner claude-gemini --executor codex --transport app-server -C examp
 
 ### Gemini 适配器
 
-按[账号与密钥](../README.md#gemini)安装 Claude Code 和 uv，用权限为 `600` 的普通文件 `~/.config/claude-gemini/gemini-api-key` 保存 AI Studio 密钥。启动器按次在本机临时端口拉起 LiteLLM，首次使用需要下载依赖。代理可用 `HTTPS_PROXY` 设置，也可在密钥旁的 `proxy-port` 文件中写本机 HTTP 代理端口。网关退出后释放端口。Google 客户端的账号登录和这个 API 入口相互独立。
+按[账号与密钥](../README.md#gemini)安装 Claude Code 和 uv，用权限为 `600` 的普通文件 `~/.config/claude-gemini/gemini-api-key` 保存 AI Studio 密钥。启动器按次在本机临时端口拉起 LiteLLM，首次使用需要下载依赖。代理可用 `HTTPS_PROXY` 设置，也可在密钥旁的 `proxy-port` 文件中写本机 HTTP 代理端口。网关退出后释放端口。内置启动器只在本轮加载临时路由设置，排除 Claude Code 的 user、project 和 local 设置来源。模型与网关地址在启动时显式指定，原生历史和 LabFlow MCP 仍然可用。默认模型为 `gemini-4-hydrogen`。Google 客户端的账号登录和这个 API 入口相互独立。
 
 显式指定的 `LABFLOW_CLAUDE_GEMINI` 优先。已有密钥文件时自动用内置适配器，否则也可沿用 PATH 中的 `claude-gemini`。外部启动器需要转发 Claude Code 参数和消息，实际模型和推理强度支持由它决定。
 
@@ -104,7 +104,7 @@ uv pip install --python .venv/bin/python -e . -e ./labflow
 
 - 第一次使用可点“离线实验示例”查看合成对照结果。正常发送消息会调用所选运行时，即使 LATTICE 对话图谱仍使用默认的模拟模型，也可能产生费用。
 - 点击薄荷绿色的 Planner 或淡紫色的 Executor 节点，分别选择运行时、模型和推理强度。支持下拉候选和自定义模型 ID。新建对话时可点中间的双向箭头，连同模型一起交换。点输入框下方的建议只会填入草稿。
-- **更换 Planner、其模型或推理强度需要新建对话。** 同一对话可在下一轮切换 Executor 或其模型。更换执行运行时后，引用上一轮的 `run_id` 和产物发起新任务，原执行端会话无法跨运行时续接。
+- **在两条消息之间可直接切换 Planner 模型和推理强度。** 下一轮将沿用当前原生会话。切换 Planner 运行时需要新建对话。同一对话也可在下一轮切换 Executor 或其模型。更换执行运行时后，引用上一轮的 `run_id` 和产物发起新任务，原执行端会话无法跨运行时续接。
 - LabFlow Web 在本地保存自己的消息历史。续聊时，后端用原生会话 ID 恢复 Planner，只向它提交当前消息。上下文由对应 CLI 管理，网页不会重发整段聊天，也不使用 LATTICE 的对话 DAG、上下文压缩或模型路由。原生会话失效时，可新建对话并让 Planner 查项目记录。
 - 运行中可切换或新建对话，原对话继续运行。每个对话同一时间处理一条消息。进度区显示角色、模型、推理强度、当前阶段与本轮耗时。失败时可将问题放回输入框，检查后自行提交。停止本轮或中断服务后，已完成的文件改动会保留。再次派工前先检查执行记录和产物。
 - 回复支持行内 `$…$`、独立 `$$…$$`、`\(…\)` 和 `\[…\]` 数学公式，代码块和行内代码保留原文。
@@ -146,4 +146,4 @@ uv build --wheel
 uv run --frozen python build_ui.py
 ```
 
-将 wheel 带到其他机器后，在存放它的目录运行 `uv tool install ./personal_labflow-0.4.0-py3-none-any.whl`。卸载用 `uv tool uninstall personal-labflow`，项目产物和研究记录会保留。
+将 wheel 带到其他机器后，在存放它的目录运行 `uv tool install ./personal_labflow-0.4.1-py3-none-any.whl`。卸载用 `uv tool uninstall personal-labflow`，项目产物和研究记录会保留。
